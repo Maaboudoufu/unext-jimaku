@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { epNumber, matchByName, parseNumbered, parseSubs, splitEpisode, sseText, textAt } from './core.ts';
+
+test('srt', () => {
+  const c = parseSubs('1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>こんにちは</i>\r\n世界\r\n\r\n2\r\n00:00:04,000 --> 00:00:05,000\r\nやあ\r\n');
+  assert.deepEqual(c, [
+    { start: 1.5, end: 3, text: 'こんにちは\n世界' },
+    { start: 4, end: 5, text: 'やあ' },
+  ]);
+  assert.equal(textAt(c, 2), 'こんにちは\n世界');
+  assert.equal(textAt(c, 3.5), '');
+});
+
+test('vtt', () => {
+  assert.deepEqual(parseSubs('WEBVTT\n\n00:01.000 --> 00:02.250 line:90%\nhi\n'), [{ start: 1, end: 2.25, text: 'hi' }]);
+});
+
+test('ass', () => {
+  const ass = `[Script Info]
+[V4+ Styles]
+Format: Name, Fontname
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:02.50,0:00:04.00,Default,,0,0,0,,{\\an8}待って、\\Nまだ
+Dialogue: 0,0:00:01.00,0:00:02.00,Sign,,0,0,0,,{\\p1}m 0 0 l 10 10{\\p0}
+Comment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,ignored`;
+  assert.deepEqual(parseSubs(ass), [{ start: 2.5, end: 4, text: '待って、\nまだ' }]);
+});
+
+test('epNumber', () => {
+  assert.equal(epNumber('第１２話'), 12);
+  assert.equal(epNumber('#03'), 3);
+  assert.equal(epNumber('最終話'), undefined);
+});
+
+test('parseNumbered', () => {
+  assert.deepEqual(parseNumbered('1\tHello\n3. Bye\njunk\n9\tout of range', 3), ['Hello', '', 'Bye']);
+});
+
+test('sseText', () => {
+  const body = [
+    'event: response.output_text.delta',
+    'data: {"type":"response.output_text.delta","delta":"1\\tHi"}',
+    '',
+    'data: {"type":"response.output_text.delta","delta":" there"}',
+    'data: {"type":"response.completed"}',
+  ].join('\n');
+  assert.equal(sseText(body), '1\tHi there');
+  assert.throws(() => sseText('data: {"type":"response.failed","response":{"error":{"message":"nope"}}}'), /nope/);
+});
+
+test('episode matching (real jimaku names for U-NEXT #28 = S02E01)', () => {
+  assert.deepEqual(splitEpisode('#28 アイさん夜桜家へ/ミニ凶一郎'), { ep: 28, name: 'アイさん夜桜家へ/ミニ凶一郎' });
+  assert.deepEqual(splitEpisode('第１話'), { ep: 1, name: '' });
+  const files = [
+    { name: '[NanakoRaws] Yozakura-san Chi no Daisakusen S02E01 (BS4 4K 2160p HEVC AAC).ass' },
+    { name: '夜桜さんちの大作戦.S02E02.勝ち組と負け組.WEBRip.Amazon.ja-jp[sdh].srt' },
+    { name: '夜桜さんちの大作戦.S02E01.アイさん夜桜家へ_ミニ凶一郎.WEBRip.Amazon.ja-jp[sdh].srt' },
+  ];
+  assert.equal(matchByName(files, 'アイさん夜桜家へ/ミニ凶一郎'), files[2]);
+  assert.equal(matchByName(files, ''), undefined);
+});

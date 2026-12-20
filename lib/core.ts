@@ -56,7 +56,19 @@ export function pickFile<T extends { name: string }>(files: T[]): T | undefined 
   }
 }
 
-const norm = (s: string) => s.normalize('NFKC').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
+export const norm = (s: string) => s.normalize('NFKC').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
+
+/** Search queries for a U-NEXT title: as-is, then without bracketed parts ("VIVANT(2023)" → "VIVANT"). */
+export function titleQueries(title: string): string[] {
+  const bare = title.normalize('NFKC').replace(/\([^)]*\)|\[[^\]]*\]|【[^】]*】|「[^」]*」/g, '').trim();
+  return [...new Set([title, bare].filter(Boolean))];
+}
+
+/** Exact title match first (so "VIVANT" beats "CHINGGIS-VIVANT …"), else the search's first result. */
+export function bestEntry<T extends { name: string; japanese_name?: string; english_name?: string }>(entries: T[], query: string): T | undefined {
+  const q = norm(query);
+  return entries.find((e) => [e.japanese_name, e.name, e.english_name].some((n) => n && norm(n) === q)) ?? entries[0];
+}
 
 /** Files whose name contains the episode title. U-NEXT numbers seasons continuously (#28) while
  *  jimaku uploads restart per season (S02E01), but uploads often carry the episode title. */
@@ -65,16 +77,24 @@ export function matchByName<T extends { name: string }>(files: T[], episodeName:
   return n.length >= 2 ? pickFile(files.filter((f) => norm(f.name).includes(n))) : undefined;
 }
 
-/** "#28 アイさん夜桜家へ/ミニ凶一郎" → { ep: 28, name: "アイさん夜桜家へ/ミニ凶一郎" } */
+/** "#28 アイさん夜桜家へ/ミニ凶一郎" → { ep: 28, name: "アイさん夜桜家へ/ミニ凶一郎" }. First word is U-NEXT's displayNo. */
 export function splitEpisode(label: string) {
-  const m = label.match(/^(\S*\d\S*)\s+(.*)$/);
+  const m = label.trim().match(/^(\S+)\s+(.*)$/);
   return { ep: epNumber(m?.[1] ?? label), name: m?.[2] ?? '' };
 }
 
-/** "第１話" / "#01" / "EP3" → number. */
+const KANJI: Record<string, number> = { 〇: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+
+/** "第１話" / "#01" / "EP3" / "第十二話" → number. */
 export function epNumber(s: string): number | undefined {
-  const m = s.normalize('NFKC').match(/\d+/);
-  return m ? Number(m[0]) : undefined;
+  const t = s.normalize('NFKC');
+  const d = t.match(/\d+/);
+  if (d) return Number(d[0]);
+  const k = t.match(/[〇一二三四五六七八九十]+/)?.[0];
+  if (!k) return;
+  if (!k.includes('十')) return Number([...k].map((c) => KANJI[c]).join(''));
+  const [tens, ones] = k.split('十');
+  return (tens ? KANJI[tens] : 1) * 10 + (ones ? KANJI[ones] : 0);
 }
 
 /** Maps "N<TAB>text" lines back to an array of n strings; missing lines become "". */

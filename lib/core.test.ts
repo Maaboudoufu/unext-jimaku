@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { epNumber, matchByName, parseNumbered, parseSubs, splitEpisode, sseText, textAt } from './core.ts';
+import { bestEntry, epNumber, matchByName, parseNumbered, parseSubs, splitEpisode, sseText, textAt, titleQueries } from './core.ts';
 
 test('srt', () => {
   const c = parseSubs('1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>こんにちは</i>\r\n世界\r\n\r\n2\r\n00:00:04,000 --> 00:00:05,000\r\nやあ\r\n');
@@ -32,6 +32,10 @@ test('epNumber', () => {
   assert.equal(epNumber('第１２話'), 12);
   assert.equal(epNumber('#03'), 3);
   assert.equal(epNumber('最終話'), undefined);
+  assert.equal(epNumber('第一話'), 1);
+  assert.equal(epNumber('第十話'), 10);
+  assert.equal(epNumber('第十二話'), 12);
+  assert.equal(epNumber('第二十話'), 20);
 });
 
 test('parseNumbered', () => {
@@ -60,4 +64,22 @@ test('episode matching (real jimaku names for U-NEXT #28 = S02E01)', () => {
   ];
   assert.equal(matchByName(files, 'アイさん夜桜家へ/ミニ凶一郎'), files[2]);
   assert.equal(matchByName(files, ''), undefined);
+});
+
+test('VIVANT: U-NEXT "VIVANT(2023)" + "第一話 …" → jimaku entry and file', () => {
+  assert.deepEqual(titleQueries('VIVANT(2023)'), ['VIVANT(2023)', 'VIVANT']);
+  assert.deepEqual(titleQueries('夜桜さんちの大作戦 第2期'), ['夜桜さんちの大作戦 第2期']);
+  const entries = [
+    { name: 'CHINGGIS-VIVANT THE ORIGIN STORY-' },
+    { name: 'Vivant', japanese_name: 'VIVANT' },
+  ];
+  assert.equal(bestEntry(entries, 'VIVANT'), entries[1]);
+  assert.equal(bestEntry(entries, 'nothing'), entries[0]);
+  const { ep, name } = splitEpisode('第一話 日本から世界へ翔る大冒険が始まる！');
+  assert.equal(ep, 1);
+  const files = [
+    { name: 'VIVANT.S01E02.第二話.裏切りと別れ...明かされるヴィヴァンの意味.WEBRip.Netflix.ja[cc].srt' },
+    { name: 'VIVANT.S01E01.第一話.日本から世界へ翔る大冒険が始まる!.WEBRip.Netflix.ja[cc].srt' },
+  ];
+  assert.equal(matchByName(files, name), files[1]);
 });

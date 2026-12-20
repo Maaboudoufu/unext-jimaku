@@ -1,4 +1,4 @@
-import { decode, matchByName, parseNumbered, pickFile, splitEpisode, sseText } from '@/lib/core';
+import { bestEntry, decode, matchByName, parseNumbered, pickFile, splitEpisode, sseText, titleQueries } from '@/lib/core';
 
 const JIMAKU = 'https://jimaku.cc';
 const OS = 'https://api.opensubtitles.com/api/v1';
@@ -32,11 +32,15 @@ async function find({ title, episode, entryId }: { title: string; episode: strin
   let results: Entry[] = [];
   let entry: Entry | undefined;
   if (jimakuKey) {
-    const q = encodeURIComponent(title);
-    results = (
-      await Promise.all([true, false].map((anime) => json(`${JIMAKU}/api/entries/search?anime=${anime}&query=${q}`, { headers: jh })))
-    ).flat();
-    entry = entryId ? results.find((e) => e.id === entryId) ?? (await json(`${JIMAKU}/api/entries/${entryId}`, { headers: jh })) : results[0];
+    let query = title;
+    for (query of titleQueries(title)) {
+      const q = encodeURIComponent(query);
+      results = (
+        await Promise.all([true, false].map((anime) => json(`${JIMAKU}/api/entries/search?anime=${anime}&query=${q}`, { headers: jh })))
+      ).flat();
+      if (results.length) break;
+    }
+    entry = entryId ? results.find((e) => e.id === entryId) ?? (await json(`${JIMAKU}/api/entries/${entryId}`, { headers: jh })) : bestEntry(results, query);
   }
 
   const warn = (e: Error) => (console.warn(e), null);

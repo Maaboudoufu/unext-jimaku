@@ -1,0 +1,18 @@
+{
+  "name": "unext-jimaku",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "dev:firefox": "wxt -b firefox --mv3",
+    "build": "wxt build && wxt build -b firefox --mv3",
+    "check": "tsc --noEmit",
+    "test": "node --test lib/core.test.ts",
+    "postinstall": "wxt prepare"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "wxt": "^0.20.0"
+  }
+}

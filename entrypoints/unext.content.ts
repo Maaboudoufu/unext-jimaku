@@ -157,18 +157,44 @@ export default defineContentScript({
     }
 
     // Overlay: fixed-position box tracked to the <video> rect each frame; moved into the fullscreen element when needed.
-    // Broadcast-style subtitles: outlined text (stroke painted under the fill), no box.
+    // Broadcast-style subtitles: outlined text (stroke painted under the fill), no box, lines balanced and kept
+    // inside the centre of the frame.
+    const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const box = document.createElement('div');
     box.style.cssText =
-      'position:fixed;z-index:2147483647;pointer-events:none;text-align:center;white-space:pre-line;color:#fff;' +
-      'font-family:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;font-weight:600;line-height:1.4;letter-spacing:.02em;' +
-      'paint-order:stroke fill;-webkit-text-stroke:.12em rgba(8,12,30,.92);text-shadow:0 .05em .25em rgba(0,0,0,.6)';
-    const [jpEl, enEl] = ['', 'font-size:.92em;color:#f2d06b;font-family:"Avenir Next","Segoe UI",system-ui,sans-serif;letter-spacing:0;margin-top:.15em'].map((css) => {
+      'position:fixed;z-index:2147483647;pointer-events:none;display:flex;flex-direction:column;align-items:center;gap:.18em;' +
+      'text-align:center;white-space:pre-line;color:#fff;line-height:1.38;' +
+      'paint-order:stroke fill;-webkit-text-stroke:.11em rgba(6,10,26,.9);text-shadow:0 .04em .3em rgba(0,0,0,.55);' +
+      (reduceMotion ? '' : 'transition:transform .22s ease-out');
+    const line = (css: string) => {
       const el = document.createElement('div');
-      el.style.cssText = css;
+      el.style.cssText = 'max-width:84%;text-wrap:balance;' + css;
       box.append(el);
       return el;
-    });
+    };
+    const jpEl = line('font:600 1em/1.38 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;letter-spacing:.03em');
+    const enEl = line('font:600 .9em/1.3 "Avenir Next","Segoe UI",system-ui,sans-serif;color:#f6d77a');
+
+    // (Sound effects) and (speaker names) in SDH subtitles are set smaller and dimmer than the dialogue.
+    const shown = new Map<HTMLElement, string>();
+    function setText(el: HTMLElement, text: string) {
+      if (shown.get(el) === text) return;
+      shown.set(el, text);
+      el.replaceChildren(
+        ...text.split(/([(（][^)）]*[)）])/).filter(Boolean).map((part) => {
+          if (!/^[(（]/.test(part)) return document.createTextNode(part);
+          const s = document.createElement('span');
+          s.textContent = part;
+          s.style.cssText = 'font-size:.78em;opacity:.72;font-weight:500';
+          return s;
+        }),
+      );
+    }
+
+    // U-NEXT shows its control bar for ~3 s after the mouse moves; lift our subtitles above it meanwhile.
+    let movedAt = -1e9;
+    addEventListener('mousemove', () => (movedAt = performance.now()), { capture: true, passive: true });
+
     // Status and hotkey feedback live in a small pill at the video's top-right, away from the subtitles.
     const pill = document.createElement('div');
     pill.style.cssText =
@@ -184,18 +210,23 @@ export default defineContentScript({
         if (box.parentNode !== host) host.append(box, pill);
         const r = v.getBoundingClientRect();
         // Some titles have U-NEXT's own Japanese captions (Shaka text track, drawn natively, text not readable).
-        // When they're on, drop our Japanese line and put English in the strip below theirs.
+        // When they're on, drop our Japanese line and set English in the band just under theirs.
         const own = [...v.textTracks].some((tt) => tt.mode === 'showing' && tt.cues?.length);
+        // Their captions don't move for the control bar, so ours only lift when we draw both lines.
+        const lift = !own && performance.now() - movedAt < 3000 ? r.height * 0.13 : 0;
         Object.assign(box.style, {
           display: '',
           left: `${r.left}px`,
           width: `${r.width}px`,
-          bottom: `${innerHeight - r.bottom + r.height * (own ? 0.012 : 0.1)}px`,
-          fontSize: `${Math.max(16, r.height * (own ? 0.034 : 0.042))}px`,
+          bottom: `${innerHeight - r.bottom + r.height * (own ? 0.028 : 0.075)}px`,
+          fontSize: `${Math.max(17, r.height * (own ? 0.044 : 0.047))}px`,
+          transform: `translateY(${-lift}px)`,
         });
         const t = v.currentTime - offset;
-        jpEl.textContent = own ? '' : textAt(jp, t);
-        enEl.textContent = showEn ? textAt(en, t) : '';
+        setText(jpEl, own ? '' : textAt(jp, t));
+        setText(enEl, showEn ? textAt(en, t) : '');
+        jpEl.hidden = !jpEl.textContent;
+        enEl.hidden = !enEl.textContent;
         statusEl.textContent = toast || status;
         Object.assign(pill.style, { top: `${r.top + 16}px`, right: `${innerWidth - r.right + 16}px`, opacity: statusEl.textContent ? '1' : '0' });
       } else {

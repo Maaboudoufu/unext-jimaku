@@ -72,7 +72,7 @@ export default defineContentScript({
         if (stale()) return;
         status = jp.length || en.length ? '' : 'No captions found. Upload a file from the extension popup.';
       } catch (e) {
-        if (!stale()) status = `U-NEXT Jimaku: ${(e as Error).message}`;
+        if (!stale()) status = `Jimaku for U-NEXT: ${(e as Error).message}`;
       }
     }
 

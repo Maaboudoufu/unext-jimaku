@@ -1,4 +1,4 @@
-# U-NEXT Jimaku
+# Jimaku for U-NEXT
 
 Shows English subtitles under Japanese ones on video.unext.jp. Personal use; load it unpacked.
 
@@ -22,7 +22,7 @@ Or load the build by hand:
 
 - **Chrome:** `chrome://extensions` → Developer mode → Load unpacked → `.output/chrome-mv3`
 - **Firefox (128+):** `about:debugging#/runtime/this-firefox` → Load Temporary Add-on → `.output/firefox-mv3/manifest.json`.
-  Then `about:addons` → U-NEXT Jimaku → Permissions → allow all sites listed (Firefox MV3 leaves them off).
+  Then `about:addons` → Jimaku for U-NEXT → Permissions → allow all sites listed (Firefox MV3 leaves them off).
 
 ## Set up (popup)
 

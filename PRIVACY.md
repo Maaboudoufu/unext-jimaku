@@ -1,8 +1,8 @@
-# Privacy policy: U-NEXT Jimaku
+# Privacy policy: Jimaku for U-NEXT
 
 Last updated: 2026-12-20
 
-U-NEXT Jimaku has no server and collects nothing for its developer.
+Jimaku for U-NEXT has no server and collects nothing for its developer.
 
 **Stored on your device only** (browser extension storage): the API keys you enter (jimaku.cc, OpenSubtitles, OpenAI), your ChatGPT sign-in tokens, cached subtitles and translations, and per-show timing offsets. Removing the extension deletes them.
 

@@ -149,7 +149,7 @@ async function signIn() {
     code_challenge_method: 'S256',
     ext_agent_host_id: hostId,
   });
-  if (!clientId) p.set('agent_name_hint', 'U-NEXT Jimaku');
+  if (!clientId) p.set('agent_name_hint', 'Jimaku for U-NEXT');
   // Saved, not kept in memory: Chrome may stop the service worker while the user is logging in.
   await store.set({ hostId, pending: { verifier, state } });
   await store.remove('authError');

@@ -3,7 +3,7 @@ import { defineConfig } from 'wxt';
 export default defineConfig({
   suppressWarnings: { firefoxDataCollection: true }, // personal use, never submitted to AMO
   manifest: {
-    name: 'U-NEXT Jimaku',
+    name: 'Jimaku for U-NEXT',
     description: 'English subtitles under Japanese ones on U-NEXT, from jimaku.cc / OpenSubtitles or translated by ChatGPT.',
     permissions: ['storage', 'tabs'],
     host_permissions: [

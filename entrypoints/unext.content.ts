@@ -203,6 +203,15 @@ export default defineContentScript({
       'box-shadow:0 2px 10px rgba(0,0,0,.35);transition:opacity .2s;max-width:40%';
     const statusEl = pill;
 
+    // U-NEXT's caption file and jimaku's often split lines differently. While their captions are on, show English
+    // only while one of their lines is on screen, using our lines that overlap it, so both appear and clear together.
+    function enDuring(track: TextTrack) {
+      const cue = [...(track.activeCues ?? [])].find((c) => c.endTime - c.startTime > 0.3);
+      if (!cue) return '';
+      const s = cue.startTime - offset, e = cue.endTime - offset;
+      return en.filter((c) => c.start < e - 0.2 && c.end > s + 0.2).map((c) => c.text).join('\n');
+    }
+
     const frame = () => {
       const v = document.querySelector('video');
       if (v && onPlay()) {
@@ -211,20 +220,21 @@ export default defineContentScript({
         const r = v.getBoundingClientRect();
         // Some titles have U-NEXT's own Japanese captions (Shaka text track, drawn natively, text not readable).
         // When they're on, drop our Japanese line and set English in the band just under theirs.
-        const own = [...v.textTracks].some((tt) => tt.mode === 'showing' && tt.cues?.length);
+        const track = [...v.textTracks].find((tt) => tt.mode === 'showing' && tt.cues?.length);
+        const own = !!track;
         // Their captions don't move for the control bar, so ours only lift when we draw both lines.
         const lift = !own && performance.now() - movedAt < 3000 ? r.height * 0.13 : 0;
         Object.assign(box.style, {
-          display: '',
+          display: 'flex',
           left: `${r.left}px`,
           width: `${r.width}px`,
-          bottom: `${innerHeight - r.bottom + r.height * (own ? 0.028 : 0.075)}px`,
-          fontSize: `${Math.max(17, r.height * (own ? 0.044 : 0.047))}px`,
+          bottom: `${innerHeight - r.bottom + r.height * (own ? 0.03 : 0.07)}px`,
+          fontSize: `${Math.max(16, r.height * (own ? 0.04 : 0.046))}px`,
           transform: `translateY(${-lift}px)`,
         });
         const t = v.currentTime - offset;
         setText(jpEl, own ? '' : textAt(jp, t));
-        setText(enEl, showEn ? textAt(en, t) : '');
+        setText(enEl, showEn ? (track ? enDuring(track) : textAt(en, t)) : '');
         jpEl.hidden = !jpEl.textContent;
         enEl.hidden = !enEl.textContent;
         statusEl.textContent = toast || status;

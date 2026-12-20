@@ -1,0 +1,196 @@
+import { parseSubs, textAt, type Cue } from '@/lib/core';
+
+type Info = { title: string; epId: string; episode: string };
+type Candidate = { id: number; name: string };
+
+async function send<T>(msg: object): Promise<T> {
+  const r = await browser.runtime.sendMessage(msg);
+  if (r?.error) throw new Error(r.error);
+  return r;
+}
+
+export default defineContentScript({
+  matches: ['https://video.unext.jp/*'],
+  runAt: 'document_start',
+  main() {
+    let info: Info | null = null;
+    let loadedKey = '';
+    let episode = ''; // "#28 アイさん夜桜家へ/ミニ凶一郎"
+    let waits = 0;
+    let entryId: number | undefined;
+    let query: string | undefined;
+    let candidates: Candidate[] = [];
+    let jp: Cue[] = [];
+    let en: Cue[] = [];
+    let status = '';
+    let toast = '';
+    let toastTimer = 0;
+    let showEn = true;
+    let offset = 0; // seconds subtitles are delayed; saved per show
+    const onPlay = () => location.pathname.startsWith('/play/');
+    const offsetKey = () => `offset:${info?.title}`;
+
+    window.addEventListener('message', (e) => {
+      if (e.source === window && e.data?.unextJimaku) info = e.data.unextJimaku;
+    });
+    window.postMessage({ unextJimakuAsk: true }, location.origin);
+
+    // Only load once an episode is actually playing, so browsing title pages never costs a translation.
+    setInterval(() => {
+      if (!info || !onPlay()) return;
+      const key = `${info.title}|${info.epId}`;
+      if (key === loadedKey) return;
+      // Player header shows "#28 episode name"; used when the episode list wasn't loaded (direct /play/ link).
+      episode = info.episode || document.querySelector('h3[class*="SubTitle"]')?.textContent?.trim() || '';
+      if (!episode && waits++ < 5) return; // movies have no episode label; give up waiting after ~5 s
+      waits = 0;
+      loadedKey = key;
+      entryId = undefined;
+      query = undefined;
+      load();
+    }, 1000);
+
+    async function load() {
+      const key = loadedKey;
+      const stale = () => key !== loadedKey;
+      jp = en = [];
+      status = 'Searching subtitles…';
+      try {
+        const r = await send<{ candidates: Candidate[]; entryId?: number; jp: string | null; en: string | null }>({
+          type: 'find',
+          title: query ?? info!.title,
+          episode,
+          entryId,
+        });
+        if (stale()) return;
+        candidates = r.candidates;
+        entryId = r.entryId;
+        jp = r.jp ? parseSubs(r.jp) : [];
+        en = r.en ? parseSubs(r.en) : [];
+        offset = ((await browser.storage.local.get(offsetKey()))[offsetKey()] as number) ?? 0;
+        if (!en.length && jp.length) await translateJp(stale);
+        if (stale()) return;
+        status = jp.length || en.length ? '' : 'No captions found. Upload a file from the extension popup.';
+      } catch (e) {
+        if (!stale()) status = `U-NEXT Jimaku: ${(e as Error).message}`;
+      }
+    }
+
+    async function translateJp(stale = () => false) {
+      status = 'Translating…';
+      const src = jp.map((c) => c.text);
+      let lines: string[];
+      try {
+        lines = (await send<{ lines: string[] }>({ type: 'translate', lines: src })).lines;
+      } catch (e) {
+        // No LLM set up (or it failed): fall back to Chrome's free on-device translator.
+        const tr = await chromeTranslator();
+        if (!tr) throw e;
+        status = 'Translating (Chrome built-in)…';
+        lines = await Promise.all(src.map((l) => tr.translate(l)));
+      }
+      if (!stale()) en = jp.map((c, i) => ({ ...c, text: lines[i] ?? '' }));
+    }
+
+    // Chrome 138+ Translator API. First use downloads a model, which Chrome only allows right after a click.
+    let translator: Promise<{ translate(s: string): Promise<string> } | null> | undefined;
+    function chromeTranslator() {
+      const T = (globalThis as any).Translator;
+      const opts = { sourceLanguage: 'ja', targetLanguage: 'en' };
+      if (!T) return Promise.resolve(null);
+      return (translator ??= T.availability(opts).then(async (a: string) => {
+        if (a === 'unavailable') return null;
+        if (a !== 'available') {
+          status = "Click the video once to download Chrome's Japanese→English translator";
+          await new Promise((r) => addEventListener('pointerdown', r, { once: true, capture: true }));
+          status = 'Downloading translator…';
+        }
+        return T.create(opts);
+      }));
+    }
+
+    browser.runtime.onMessage.addListener((msg: any, _s, reply) => {
+      const done = (p: Promise<unknown>) => p.then(() => reply({ ok: true }), (e) => reply({ error: e.message }));
+      if (msg.type === 'state') reply({ title: info?.title, episode, candidates, entryId, status, cues: { jp: jp.length, en: en.length } });
+      else if (msg.type === 'pick') {
+        entryId = msg.entryId;
+        done(load());
+      } else if (msg.type === 'search') {
+        query = msg.query;
+        entryId = undefined;
+        done(load());
+      } else if (msg.type === 'upload') {
+        const cues = parseSubs(msg.text);
+        if (!cues.length) return reply({ error: 'No subtitle lines found in that file' }), false;
+        loadedKey += '|upload'; // stop any in-flight search from overwriting this
+        if (msg.lang === 'en') {
+          en = cues;
+          status = '';
+          reply({ ok: true });
+        } else {
+          jp = cues;
+          done(translateJp().then(() => (status = ''), (e) => { status = e.message; throw e; }));
+        }
+      }
+      return true;
+    });
+
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        const t = e.target as HTMLElement;
+        if (e.ctrlKey || e.metaKey || e.altKey || t.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(t.tagName)) return;
+        if (e.key === 'e' || e.key === 'E') flash((showEn = !showEn) ? 'English on' : 'English off');
+        else if (e.key === '[' || e.key === ']') {
+          offset = Math.round((offset + (e.key === ']' ? 0.5 : -0.5)) * 10) / 10;
+          browser.storage.local.set({ [offsetKey()]: offset });
+          flash(`Subtitle delay ${offset > 0 ? '+' : ''}${offset}s`);
+        }
+      },
+      true,
+    );
+
+    function flash(s: string) {
+      toast = s;
+      clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => (toast = ''), 1500);
+    }
+
+    // Overlay: fixed-position box tracked to the <video> rect each frame; moved into the fullscreen element when needed.
+    const box = document.createElement('div');
+    box.style.cssText =
+      'position:fixed;z-index:2147483647;pointer-events:none;text-align:center;color:#fff;white-space:pre-line;' +
+      'font-family:system-ui,"Hiragino Sans",sans-serif;font-weight:600;line-height:1.35;text-shadow:0 0 3px #000,0 0 3px #000,0 0 6px #000';
+    const [jpEl, enEl, statusEl] = ['', 'color:#ffe58a', 'font-size:60%;opacity:.85'].map((css) => {
+      const el = document.createElement('div');
+      el.style.cssText = css;
+      box.append(el);
+      return el;
+    });
+
+    const frame = () => {
+      const v = document.querySelector('video');
+      if (v && onPlay()) {
+        const host = document.fullscreenElement ?? document.documentElement;
+        if (box.parentNode !== host) host.append(box);
+        const r = v.getBoundingClientRect();
+        // Some titles have U-NEXT's own Japanese captions (Shaka text track, drawn natively, text not readable).
+        // When they're on, drop our Japanese line and put English in the strip below theirs.
+        const own = [...v.textTracks].some((tt) => tt.mode === 'showing' && tt.cues?.length);
+        Object.assign(box.style, {
+          display: '',
+          left: `${r.left}px`,
+          width: `${r.width}px`,
+          bottom: `${innerHeight - r.bottom + r.height * (own ? 0.012 : 0.1)}px`,
+          fontSize: `${Math.max(16, r.height * (own ? 0.034 : 0.042))}px`,
+        });
+        const t = v.currentTime - offset;
+        jpEl.textContent = own ? '' : textAt(jp, t);
+        enEl.textContent = showEn ? textAt(en, t) : '';
+        statusEl.textContent = toast || status;
+      } else box.style.display = 'none';
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  },
+});

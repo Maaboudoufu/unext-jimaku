@@ -156,16 +156,17 @@ export default defineContentScript({
       toastTimer = window.setTimeout(() => (toast = ''), 1500);
     }
 
-    // Overlay: fixed-position box tracked to the <video> rect each frame; moved into the fullscreen element when needed.
+    // Overlay lives inside U-NEXT's player next to the <video>: z-index 2 puts it above the picture and their caption
+    // layer (1) but under their controls (4), like their own captions. Positioned to the video rect each frame.
     // Broadcast-style subtitles: outlined text (stroke painted under the fill), no box, lines balanced and kept
     // inside the centre of the frame.
     const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const box = document.createElement('div');
     box.style.cssText =
-      'position:fixed;z-index:2147483647;pointer-events:none;display:flex;flex-direction:column;align-items:center;gap:.18em;' +
+      'position:absolute;z-index:2;pointer-events:none;display:flex;flex-direction:column;align-items:center;gap:.18em;' +
       'text-align:center;white-space:pre-line;color:#fff;line-height:1.38;' +
       'paint-order:stroke fill;-webkit-text-stroke:.11em rgba(6,10,26,.9);text-shadow:0 .04em .3em rgba(0,0,0,.55);' +
-      (reduceMotion ? '' : 'transition:transform .22s ease-out');
+      (reduceMotion ? '' : 'transition:transform .22s ease-out,opacity .18s');
     const line = (css: string) => {
       const el = document.createElement('div');
       el.style.cssText = 'max-width:84%;text-wrap:balance;' + css;
@@ -191,14 +192,11 @@ export default defineContentScript({
       );
     }
 
-    // U-NEXT shows its control bar for ~3 s after the mouse moves; lift our subtitles above it meanwhile.
-    let movedAt = -1e9;
-    addEventListener('mousemove', () => (movedAt = performance.now()), { capture: true, passive: true });
 
     // Status and hotkey feedback live in a small pill at the video's top-right, away from the subtitles.
     const pill = document.createElement('div');
     pill.style.cssText =
-      'position:fixed;z-index:2147483647;pointer-events:none;padding:6px 12px;border-radius:999px;background:rgba(27,35,64,.88);' +
+      'position:absolute;z-index:5;pointer-events:none;padding:6px 12px;border-radius:999px;background:rgba(27,35,64,.88);' +
       'color:#eef0f6;font:600 13px/1.4 "Avenir Next","Segoe UI",system-ui,"Hiragino Sans",sans-serif;' +
       'box-shadow:0 2px 10px rgba(0,0,0,.35);transition:opacity .2s;max-width:40%';
     const statusEl = pill;
@@ -215,22 +213,27 @@ export default defineContentScript({
     const frame = () => {
       const v = document.querySelector('video');
       if (v && onPlay()) {
-        const host = document.fullscreenElement ?? document.documentElement;
+        const host = v.parentElement!;
         if (box.parentNode !== host) host.append(box, pill);
         const r = v.getBoundingClientRect();
+        const h = host.getBoundingClientRect();
         // Some titles have U-NEXT's own Japanese captions (Shaka text track, drawn natively, text not readable).
         // When they're on, drop our Japanese line and set English in the band just under theirs.
         const track = [...v.textTracks].find((tt) => tt.mode === 'showing' && tt.cues?.length);
         const own = !!track;
-        // Their captions don't move for the control bar, so ours only lift when we draw both lines.
-        const lift = !own && performance.now() - movedAt < 3000 ? r.height * 0.13 : 0;
+        // U-NEXT fades its control bar (styles__UIContainer) in and out. While it shows: when we draw both lines they
+        // lift above it; when their captions are on there's no room above, so the English fades out until it hides.
+        const ui = host.querySelector<HTMLElement>('[class*="UIContainer"]');
+        const controls = !!ui && +getComputedStyle(ui).opacity > 0.5;
+        const lift = controls && !own ? r.height * 0.13 : 0;
         Object.assign(box.style, {
           display: 'flex',
-          left: `${r.left}px`,
+          left: `${r.left - h.left}px`,
           width: `${r.width}px`,
-          bottom: `${innerHeight - r.bottom + r.height * (own ? 0.03 : 0.07)}px`,
+          bottom: `${h.bottom - r.bottom + r.height * (own ? 0.03 : 0.07)}px`,
           fontSize: `${Math.max(16, r.height * (own ? 0.04 : 0.046))}px`,
           transform: `translateY(${-lift}px)`,
+          opacity: controls && own ? '0' : '1',
         });
         const t = v.currentTime - offset;
         setText(jpEl, own ? '' : textAt(jp, t));
@@ -238,7 +241,7 @@ export default defineContentScript({
         jpEl.hidden = !jpEl.textContent;
         enEl.hidden = !enEl.textContent;
         statusEl.textContent = toast || status;
-        Object.assign(pill.style, { top: `${r.top + 16}px`, right: `${innerWidth - r.right + 16}px`, opacity: statusEl.textContent ? '1' : '0' });
+        Object.assign(pill.style, { top: `${r.top - h.top + 16}px`, right: `${h.right - r.right + 16}px`, opacity: statusEl.textContent ? '1' : '0' });
       } else {
         box.style.display = 'none';
         pill.style.opacity = '0';

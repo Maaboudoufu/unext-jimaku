@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>U-NEXT Jimaku</title>
+    <style>
+      body { width: 320px; margin: 0; padding: 12px; font: 13px/1.4 system-ui, sans-serif; color-scheme: light dark; }
+      h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; opacity: .6; margin: 14px 0 6px; }
+      h2:first-child { margin-top: 0; }
+      label { display: block; margin: 6px 0 2px; }
+      input, select, button { font: inherit; box-sizing: border-box; }
+      input:not([type=file]), select { width: 100%; padding: 4px 6px; }
+      .row { display: flex; gap: 6px; margin-top: 6px; }
+      .row > :first-child { flex: 1; min-width: 0; }
+      #msg { min-height: 1.4em; margin-top: 10px; opacity: .8; }
+      #ep { font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <div id="perm" hidden>
+      <h2>Firefox</h2>
+      <div>Firefox needs your OK before the extension can read U-NEXT and reach the subtitle sites.</div>
+      <div class="row"><span></span><button id="grant">Grant site access</button></div>
+    </div>
+    <h2>This episode</h2>
+    <div id="ep">Open an episode on video.unext.jp</div>
+    <div id="epStatus"></div>
+    <div id="epTools" hidden>
+      <label for="cands">jimaku.cc match</label>
+      <div class="row"><select id="cands"></select><button id="pick">Use</button></div>
+      <div class="row"><input id="query" placeholder="Search jimaku.cc by another title" /><button id="search">Search</button></div>
+      <label for="file">Upload subtitle file (.srt / .ass / .vtt)</label>
+      <div class="row">
+        <input id="file" type="file" accept=".srt,.ass,.ssa,.vtt" />
+        <select id="lang" style="width:auto"><option value="jp">Japanese</option><option value="en">English</option></select>
+      </div>
+      <div class="row"><span></span><button id="upload">Upload</button></div>
+    </div>
+
+    <h2>ChatGPT</h2>
+    <div id="auth"></div>
+    <div class="row"><span></span><button id="signin">Sign in with ChatGPT</button><button id="signout">Sign out</button></div>
+
+    <h2>Keys</h2>
+    <label for="jimakuKey">jimaku.cc API key</label><input id="jimakuKey" type="password" />
+    <label for="osKey">OpenSubtitles API key</label><input id="osKey" type="password" />
+    <label for="openaiKey">OpenAI API key (only used when not signed in)</label><input id="openaiKey" type="password" />
+    <label for="model">Model (blank = first available)</label>
+    <div class="row"><input id="model" list="models" /><button id="loadModels">Load list</button></div>
+    <datalist id="models"></datalist>
+    <div class="row"><span></span><button id="save">Save</button></div>
+
+    <div id="msg" role="status"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -32,7 +32,7 @@ async function main() {
   $('authHint').textContent = s.oauth
     ? 'Translations use your ChatGPT account.'
     : 'Translator' in globalThis
-      ? "Without sign-in, Chrome's built-in translator is used."
+      ? "Without sign-in, Chrome's translator is used."
       : 'Sign in or add an OpenAI key to get English.';
   ($('keysBox') as HTMLDetailsElement).open = !s.jimakuKey; // first run: show where the key goes
 
@@ -71,6 +71,7 @@ async function main() {
     st.status ||
     (en && en === jp ? `English ready for all ${en} lines` : en ? `${en} English lines ready` : jp ? `${jp} Japanese lines, no English yet` : '');
   $('epStatus').classList.toggle('error', /^(Jimaku for U-NEXT:|No captions)/.test(st.status ?? ''));
+  $('epStatus').classList.toggle('ok', !st.status && !!en);
   $('epTools').hidden = false;
   const cands = $<HTMLSelectElement>('cands');
   cands.replaceChildren(...st.candidates.map((c: any) => new Option(c.name, c.id, false, c.id === st.entryId)));
@@ -80,8 +81,11 @@ async function main() {
     msg(label);
     if (await call(toTab(m))) window.close();
   };
-  $('pick').onclick = () => cands.value && run({ type: 'pick', entryId: Number(cands.value) }, 'Loading…');
-  $('search').onclick = () => $('query').value.trim() && run({ type: 'search', query: $('query').value.trim() }, 'Searching…');
+  cands.onchange = () => cands.value && run({ type: 'pick', entryId: Number(cands.value) }, 'Loading…');
+  $('query').onkeydown = (e) => {
+    const q = $('query').value.trim();
+    if (e.key === 'Enter' && q) run({ type: 'search', query: q }, 'Searching…');
+  };
   // Picking a file loads it straight away.
   $('file').onchange = async () => {
     const file = $('file').files?.[0];

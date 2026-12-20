@@ -4,53 +4,130 @@
     <meta charset="utf-8" />
     <title>Jimaku for U-NEXT</title>
     <style>
-      body { width: 320px; margin: 0; padding: 12px; font: 13px/1.4 system-ui, sans-serif; color-scheme: light dark; }
-      h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; opacity: .6; margin: 14px 0 6px; }
-      h2:first-child { margin-top: 0; }
-      label { display: block; margin: 6px 0 2px; }
-      input, select, button { font: inherit; box-sizing: border-box; }
-      input:not([type=file]), select { width: 100%; padding: 4px 6px; }
-      .row { display: flex; gap: 6px; margin-top: 6px; }
+      :root {
+        --ai: #1b2340; /* indigo: background */
+        --ai-2: #242e52; /* raised surfaces */
+        --ai-3: #34406b; /* borders, inputs */
+        --paper: #eef0f6;
+        --slate: #8a93ad;
+        --sub: #f2d06b; /* subtitle yellow, same as the English line on the video */
+        --shu: #e0574a; /* errors only */
+        --jp: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', sans-serif;
+        --en: 'Avenir Next', 'Segoe UI', system-ui, sans-serif;
+        color-scheme: dark;
+      }
+      * { box-sizing: border-box; }
+      body { width: 340px; margin: 0; background: var(--ai); color: var(--paper); font: 13px/1.5 var(--en), var(--jp); }
+      button, input, select { font: inherit; color: inherit; }
+      :focus-visible { outline: 2px solid var(--sub); outline-offset: 2px; }
+
+      /* The one loud thing: the episode, set like a subtitle pair. */
+      .now { padding: 22px 18px 18px; background: linear-gradient(#141a31, var(--ai)); text-align: center; }
+      #ep { font: 600 17px/1.45 var(--jp); letter-spacing: .02em; text-wrap: balance;
+            paint-order: stroke fill; -webkit-text-stroke: 3px #0b1024; }
+      #epNo { display: block; font-size: 13px; font-weight: 500; color: #c9cee0; margin-top: 2px; }
+      #epStatus { margin-top: 8px; color: var(--sub); font-weight: 600; text-wrap: balance;
+                  paint-order: stroke fill; -webkit-text-stroke: 3px #0b1024; }
+      #epStatus.error { color: var(--shu); }
+      .now.empty #ep { font: 500 14px/1.5 var(--en); color: var(--slate); -webkit-text-stroke: 0; }
+
+      section { padding: 14px 18px; border-top: 1px solid var(--ai-2); }
+      h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--paper); }
+      .hint { color: var(--slate); font-size: 12px; margin: 0 0 8px; }
+      label { display: block; color: var(--slate); font-size: 12px; margin: 10px 0 4px; }
+      .row { display: flex; gap: 6px; }
       .row > :first-child { flex: 1; min-width: 0; }
-      #msg { min-height: 1.4em; margin-top: 10px; opacity: .8; }
-      #ep { font-weight: 600; }
+      input:not([type=file]), select {
+        width: 100%; height: 32px; padding: 0 10px; border-radius: 6px;
+        border: 1px solid var(--ai-3); background: #151c36;
+      }
+      input::placeholder { color: #5f6886; }
+      button {
+        height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--ai-3);
+        background: var(--ai-2); cursor: pointer; white-space: nowrap;
+      }
+      button:hover { border-color: var(--slate); }
+      button.primary { background: var(--sub); border-color: var(--sub); color: #1b2340; font-weight: 700; }
+      button.primary:hover { filter: brightness(1.06); }
+      .file { display: flex; align-items: center; height: 32px; margin: 0; padding: 0 10px; border: 1px dashed var(--ai-3);
+              border-radius: 6px; color: var(--slate); cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .file:hover { border-color: var(--slate); color: var(--paper); }
+      .file:focus-within { outline: 2px solid var(--sub); outline-offset: 2px; }
+      #file { position: absolute; opacity: 0; width: 1px; height: 1px; }
+
+      .auth { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+      #auth { color: var(--slate); }
+      #auth.on { color: var(--paper); }
+      #auth.on::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #7fd49a; margin-right: 7px; vertical-align: 1px; }
+
+      details summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; }
+      details summary::-webkit-details-marker { display: none; }
+      details summary::after { content: '+'; color: var(--slate); font-weight: 400; }
+      details[open] summary::after { content: '−'; }
+      details .actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+
+      .keys { display: flex; justify-content: center; gap: 14px; padding: 12px 18px 14px; color: var(--slate); font-size: 12px; border-top: 1px solid var(--ai-2); }
+      kbd { display: inline-block; min-width: 20px; padding: 1px 5px; margin-right: 4px; border: 1px solid var(--ai-3);
+            border-bottom-width: 2px; border-radius: 4px; text-align: center; color: var(--paper); font: 600 11px/1.5 var(--en); }
+
+      #msg { padding: 0 18px; color: var(--sub); font-size: 12px; }
+      #msg:not(:empty) { padding-bottom: 12px; }
+      #perm { background: #2a2140; border-top: 0; }
+      [hidden] { display: none !important; }
     </style>
   </head>
   <body>
-    <div id="perm" hidden>
-      <h2>Firefox</h2>
-      <div>Firefox needs your OK before the extension can read U-NEXT and reach the subtitle sites.</div>
-      <div class="row"><span></span><button id="grant">Grant site access</button></div>
-    </div>
-    <h2>This episode</h2>
-    <div id="ep">Open an episode on video.unext.jp</div>
-    <div id="epStatus"></div>
+    <section id="perm" hidden>
+      <h2>Allow site access</h2>
+      <p class="hint">Firefox needs your OK before the extension can read U-NEXT and download subtitles.</p>
+      <button id="grant" class="primary">Allow access</button>
+    </section>
+
+    <header class="now empty" id="now">
+      <div id="ep">Open an episode on <span style="white-space:nowrap">U-NEXT</span> to see its subtitles here.</div>
+      <div id="epStatus"></div>
+    </header>
+
     <div id="epTools" hidden>
-      <label for="cands">jimaku.cc match</label>
-      <div class="row"><select id="cands"></select><button id="pick">Use</button></div>
-      <div class="row"><input id="query" placeholder="Search jimaku.cc by another title" /><button id="search">Search</button></div>
-      <label for="file">Upload subtitle file (.srt / .ass / .vtt)</label>
-      <div class="row">
-        <input id="file" type="file" accept=".srt,.ass,.ssa,.vtt" />
-        <select id="lang" style="width:auto"><option value="jp">Japanese</option><option value="en">English</option></select>
-      </div>
-      <div class="row"><span></span><button id="upload">Upload</button></div>
+      <section>
+        <h2>Subtitle source</h2>
+        <label for="cands">Matched show on jimaku.cc</label>
+        <div class="row"><select id="cands"></select><button id="pick">Use</button></div>
+        <label for="query">Wrong show? Search by another title</label>
+        <div class="row"><input id="query" placeholder="e.g. VIVANT" /><button id="search">Search</button></div>
+      </section>
+      <section>
+        <h2>Use your own file</h2>
+        <div class="row">
+          <select id="lang" style="flex: none; width: auto" aria-label="File language"><option value="jp">Japanese</option><option value="en">English</option></select>
+          <label class="file" id="fileName" style="flex: 1">Choose .srt, .ass or .vtt<input id="file" type="file" accept=".srt,.ass,.ssa,.vtt" /></label>
+        </div>
+      </section>
     </div>
 
-    <h2>ChatGPT</h2>
-    <div id="auth"></div>
-    <div class="row"><span></span><button id="signin">Sign in with ChatGPT</button><button id="signout">Sign out</button></div>
+    <section>
+      <div class="auth">
+        <span id="auth">Not connected</span>
+        <span style="flex: none"><button id="signin" class="primary">Sign in with ChatGPT</button><button id="signout" hidden>Sign out</button></span>
+      </div>
+      <p class="hint" id="authHint" style="margin: 6px 0 0">Without sign-in, Chrome's built-in translator is used.</p>
+    </section>
 
-    <h2>Keys</h2>
-    <label for="jimakuKey">jimaku.cc API key</label><input id="jimakuKey" type="password" />
-    <label for="osKey">OpenSubtitles API key</label><input id="osKey" type="password" />
-    <label for="openaiKey">OpenAI API key (only used when not signed in)</label><input id="openaiKey" type="password" />
-    <label for="model">Model (blank = first available)</label>
-    <div class="row"><input id="model" list="models" /><button id="loadModels">Load list</button></div>
-    <datalist id="models"></datalist>
-    <div class="row"><span></span><button id="save">Save</button></div>
+    <section>
+      <details id="keysBox">
+        <summary>API keys and model</summary>
+        <label for="jimakuKey">jimaku.cc key</label><input id="jimakuKey" type="password" />
+        <label for="osKey">OpenSubtitles key</label><input id="osKey" type="password" />
+        <label for="openaiKey">OpenAI key (used when not signed in)</label><input id="openaiKey" type="password" />
+        <label for="model">Model (blank picks the first available)</label>
+        <div class="row"><input id="model" list="models" /><button id="loadModels">List models</button></div>
+        <datalist id="models"></datalist>
+        <div class="actions"><button id="save" class="primary">Save keys</button></div>
+      </details>
+    </section>
 
     <div id="msg" role="status"></div>
+    <div class="keys"><span><kbd>E</kbd>English on/off</span><span><kbd>[</kbd><kbd>]</kbd>Shift timing</span></div>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

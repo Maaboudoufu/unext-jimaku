@@ -157,22 +157,31 @@ export default defineContentScript({
     }
 
     // Overlay: fixed-position box tracked to the <video> rect each frame; moved into the fullscreen element when needed.
+    // Broadcast-style subtitles: outlined text (stroke painted under the fill), no box.
     const box = document.createElement('div');
     box.style.cssText =
-      'position:fixed;z-index:2147483647;pointer-events:none;text-align:center;color:#fff;white-space:pre-line;' +
-      'font-family:system-ui,"Hiragino Sans",sans-serif;font-weight:600;line-height:1.35;text-shadow:0 0 3px #000,0 0 3px #000,0 0 6px #000';
-    const [jpEl, enEl, statusEl] = ['', 'color:#ffe58a', 'font-size:60%;opacity:.85'].map((css) => {
+      'position:fixed;z-index:2147483647;pointer-events:none;text-align:center;white-space:pre-line;color:#fff;' +
+      'font-family:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;font-weight:600;line-height:1.4;letter-spacing:.02em;' +
+      'paint-order:stroke fill;-webkit-text-stroke:.12em rgba(8,12,30,.92);text-shadow:0 .05em .25em rgba(0,0,0,.6)';
+    const [jpEl, enEl] = ['', 'font-size:.92em;color:#f2d06b;font-family:"Avenir Next","Segoe UI",system-ui,sans-serif;letter-spacing:0;margin-top:.15em'].map((css) => {
       const el = document.createElement('div');
       el.style.cssText = css;
       box.append(el);
       return el;
     });
+    // Status and hotkey feedback live in a small pill at the video's top-right, away from the subtitles.
+    const pill = document.createElement('div');
+    pill.style.cssText =
+      'position:fixed;z-index:2147483647;pointer-events:none;padding:6px 12px;border-radius:999px;background:rgba(27,35,64,.88);' +
+      'color:#eef0f6;font:600 13px/1.4 "Avenir Next","Segoe UI",system-ui,"Hiragino Sans",sans-serif;' +
+      'box-shadow:0 2px 10px rgba(0,0,0,.35);transition:opacity .2s;max-width:40%';
+    const statusEl = pill;
 
     const frame = () => {
       const v = document.querySelector('video');
       if (v && onPlay()) {
         const host = document.fullscreenElement ?? document.documentElement;
-        if (box.parentNode !== host) host.append(box);
+        if (box.parentNode !== host) host.append(box, pill);
         const r = v.getBoundingClientRect();
         // Some titles have U-NEXT's own Japanese captions (Shaka text track, drawn natively, text not readable).
         // When they're on, drop our Japanese line and put English in the strip below theirs.
@@ -188,7 +197,11 @@ export default defineContentScript({
         jpEl.textContent = own ? '' : textAt(jp, t);
         enEl.textContent = showEn ? textAt(en, t) : '';
         statusEl.textContent = toast || status;
-      } else box.style.display = 'none';
+        Object.assign(pill.style, { top: `${r.top + 16}px`, right: `${innerWidth - r.right + 16}px`, opacity: statusEl.textContent ? '1' : '0' });
+      } else {
+        box.style.display = 'none';
+        pill.style.opacity = '0';
+      }
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);

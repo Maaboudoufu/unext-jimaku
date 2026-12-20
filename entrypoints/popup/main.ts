@@ -25,12 +25,20 @@ async function main() {
   }
   const s = await browser.storage.local.get([...KEYS, 'oauth', 'authError']);
   for (const k of KEYS) $(k).value = (s[k] as string) ?? '';
-  $('auth').textContent = s.oauth ? 'Signed in.' : s.authError ? `Sign-in failed: ${s.authError}` : 'Not signed in.';
+  $('auth').textContent = s.oauth ? 'Signed in to ChatGPT' : s.authError ? `Sign-in failed: ${s.authError}` : 'Not connected';
+  $('auth').classList.toggle('on', !!s.oauth);
   $('signout').hidden = !s.oauth;
+  $('signin').hidden = !!s.oauth;
+  $('authHint').textContent = s.oauth
+    ? 'Translations use your ChatGPT account.'
+    : 'Translator' in globalThis
+      ? "Without sign-in, Chrome's built-in translator is used."
+      : 'Sign in or add an OpenAI key to get English.';
+  ($('keysBox') as HTMLDetailsElement).open = !s.jimakuKey; // first run: show where the key goes
 
   $('save').onclick = async () => {
     await browser.storage.local.set(Object.fromEntries(KEYS.map((k) => [k, $(k).value.trim()])));
-    msg('Saved.');
+    msg('Keys saved.');
   };
   $('signin').onclick = () => call(browser.runtime.sendMessage({ type: 'signin' }));
   $('signout').onclick = async () => {
@@ -53,8 +61,16 @@ async function main() {
     return; // not a U-NEXT tab
   }
   if (!st?.title) return;
-  $('ep').textContent = `${st.title} ${st.episode}`;
-  $('epStatus').textContent = st.status || `${st.cues.jp} Japanese / ${st.cues.en} English lines loaded.`;
+  $('now').classList.remove('empty');
+  const no = document.createElement('span');
+  no.id = 'epNo';
+  no.textContent = st.episode;
+  $('ep').replaceChildren(st.title, no);
+  const { jp, en } = st.cues;
+  $('epStatus').textContent =
+    st.status ||
+    (en && en === jp ? `English ready for all ${en} lines` : en ? `${en} English lines ready` : jp ? `${jp} Japanese lines, no English yet` : '');
+  $('epStatus').classList.toggle('error', /^(Jimaku for U-NEXT:|No captions)/.test(st.status ?? ''));
   $('epTools').hidden = false;
   const cands = $<HTMLSelectElement>('cands');
   cands.replaceChildren(...st.candidates.map((c: any) => new Option(c.name, c.id, false, c.id === st.entryId)));
@@ -66,9 +82,11 @@ async function main() {
   };
   $('pick').onclick = () => cands.value && run({ type: 'pick', entryId: Number(cands.value) }, 'Loading…');
   $('search').onclick = () => $('query').value.trim() && run({ type: 'search', query: $('query').value.trim() }, 'Searching…');
-  $('upload').onclick = async () => {
+  // Picking a file loads it straight away.
+  $('file').onchange = async () => {
     const file = $('file').files?.[0];
-    if (!file) return msg('Choose a file first.');
+    if (!file) return;
+    $('fileName').firstChild!.textContent = file.name;
     const lang = $<HTMLSelectElement>('lang').value;
     run({ type: 'upload', lang, text: decode(await file.arrayBuffer()) }, lang === 'jp' ? 'Translating…' : 'Loading…');
   };

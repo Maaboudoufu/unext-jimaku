@@ -105,9 +105,11 @@ async function translate({ lines }: { lines: string[] }) {
   return { lines: out };
 }
 
+let refreshing: Promise<OAuth> | undefined; // one refresh at a time: refresh tokens are single-use
 async function bearer() {
   const oauth = await get<OAuth>('oauth');
-  if (oauth) return (Date.now() > oauth.expires_at - 60_000 ? await refresh(oauth) : oauth).access_token;
+  if (oauth && Date.now() > oauth.expires_at - 60_000) return (await (refreshing ??= refresh(oauth).finally(() => (refreshing = undefined)))).access_token;
+  if (oauth) return oauth.access_token;
   const key = await get<string>('openaiKey');
   if (key) return key;
   throw new Error('Sign in with ChatGPT or add an OpenAI API key in the extension popup');
@@ -120,8 +122,9 @@ async function models(): Promise<string[]> {
     .map((m: any) => m.slug ?? m.id);
 }
 
+let defaultModel: Promise<string> | undefined; // first listed model, asked for once per session
 async function llm(input: string) {
-  const model = (await get<string>('model')) || (await models())[0];
+  const model = (await get<string>('model')) || (await (defaultModel ??= models().then((m) => m[0], (e) => ((defaultModel = undefined), Promise.reject(e)))));
   const r = await fetch(`${OPENAI}/responses`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${await bearer()}`, 'Content-Type': 'application/json' },

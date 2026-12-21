@@ -27,6 +27,8 @@ export default defineContentScript({
     let toastTimer = 0;
     let showEn = true;
     let offset = 0; // seconds subtitles are delayed; saved per show
+    let own = false; // U-NEXT's own captions are showing
+    let gen = 0; // bumped by every load or upload, so an older one can't overwrite it
     const onPlay = () => location.pathname.startsWith('/play/');
     const offsetKey = () => `offset:${info?.title}`;
 
@@ -51,8 +53,8 @@ export default defineContentScript({
     }, 1000);
 
     async function load() {
-      const key = loadedKey;
-      const stale = () => key !== loadedKey;
+      const g = ++gen;
+      const stale = () => g !== gen;
       jp = en = [];
       status = 'Searching subtitles…';
       try {
@@ -86,15 +88,20 @@ export default defineContentScript({
         // No LLM set up (or it failed): fall back to Chrome's free on-device translator.
         const tr = await chromeTranslator();
         if (!tr) throw e;
-        status = 'Translating (Chrome built-in)…';
-        lines = await Promise.all(src.map((l) => tr.translate(l)));
+        // One line at a time, so lines translated live for U-NEXT's captions don't queue behind the whole file.
+        lines = [];
+        for (const l of src) {
+          if (stale()) return;
+          status = `Translating (Chrome built-in) ${lines.length}/${src.length}…`;
+          lines.push(await tr.translate(l));
+        }
       }
       if (!stale()) en = jp.map((c, i) => ({ ...c, text: lines[i] ?? '' }));
     }
 
     // Chrome 138+ Translator API. First use downloads a model, which Chrome only allows right after a click.
     let translator: Promise<{ translate(s: string): Promise<string> } | null> | undefined;
-    function chromeTranslator() {
+    function chromeTranslator(): Promise<{ translate(s: string): Promise<string> } | null> {
       const T = (globalThis as any).Translator;
       const opts = { sourceLanguage: 'ja', targetLanguage: 'en' };
       if (!T) return Promise.resolve(null);
@@ -122,14 +129,14 @@ export default defineContentScript({
       } else if (msg.type === 'upload') {
         const cues = parseSubs(msg.text);
         if (!cues.length) return reply({ error: 'No subtitle lines found in that file' }), false;
-        loadedKey += '|upload'; // stop any in-flight search from overwriting this
+        const g = ++gen; // stop any in-flight search from overwriting this
         if (msg.lang === 'en') {
           en = cues;
           status = '';
           reply({ ok: true });
         } else {
           jp = cues;
-          done(translateJp().then(() => (status = ''), (e) => { status = e.message; throw e; }));
+          done(translateJp(() => g !== gen).then(() => (status = ''), (e) => { status = e.message; throw e; }));
         }
       }
       return true;
@@ -141,6 +148,7 @@ export default defineContentScript({
         const t = e.target as HTMLElement;
         if (e.ctrlKey || e.metaKey || e.altKey || t.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(t.tagName)) return;
         if (e.key === 'e' || e.key === 'E') flash((showEn = !showEn) ? 'English on' : 'English off');
+        else if ((e.key === '[' || e.key === ']') && own) flash("Timing follows U-NEXT's captions");
         else if (e.key === '[' || e.key === ']') {
           offset = Math.round((offset + (e.key === ']' ? 0.5 : -0.5)) * 10) / 10;
           browser.storage.local.set({ [offsetKey()]: offset });
@@ -197,7 +205,6 @@ export default defineContentScript({
       'position:absolute;z-index:5;pointer-events:none;padding:6px 12px;border-radius:999px;background:rgba(27,35,64,.88);' +
       'color:#eef0f6;font:600 13px/1.4 "Avenir Next","Segoe UI",system-ui,"Hiragino Sans",sans-serif;' +
       'box-shadow:0 2px 10px rgba(0,0,0,.35);transition:opacity .2s;max-width:40%';
-    const statusEl = pill;
 
     // While U-NEXT's own captions are on, translate exactly the Japanese they show: their timing often differs from
     // jimaku's. Reuse jimaku's translation when its line has the same text, else translate the line on the spot.
@@ -221,15 +228,20 @@ export default defineContentScript({
         live.set(text, [...new Set(parts)].join('\n'));
         return live.get(text)!;
       }
+      // On-device first: it answers in a blink, an LLM round trip would miss most short lines.
       live.set(text, '');
-      send<{ lines: string[] }>({ type: 'translate', lines: [text] })
-        .then((r) => r.lines[0], async () => (await chromeTranslator())?.translate(text))
-        .then((s) => live.set(text, s ?? ''), () => live.delete(text));
+      chromeTranslator()
+        .then((tr) => tr?.translate(text) ?? send<{ lines: string[] }>({ type: 'translate', lines: [text] }).then((r) => r.lines[0]))
+        .then((s) => live.set(text, s ?? ''), () => {}); // on failure keep '' rather than retry every frame
       return '';
     }
-    // Their caption <p>s, without furigana (<rt>), line breaks kept.
+    // Their caption <p>s, without furigana (<rt>), line breaks kept. Rebuilt only when their text changes.
+    let capRaw = '', capCache = '';
     function capText(ps: HTMLElement[]) {
-      return ps
+      const raw = ps.map((p) => p.textContent).join('\0');
+      if (raw === capRaw) return capCache;
+      capRaw = raw;
+      return (capCache = ps
         .map((p) => {
           const c = p.cloneNode(true) as HTMLElement;
           c.querySelectorAll('rt,rp').forEach((n) => n.remove());
@@ -237,7 +249,7 @@ export default defineContentScript({
           return c.textContent!.trim();
         })
         .filter(Boolean)
-        .join('\n');
+        .join('\n'));
     }
 
     // U-NEXT draws its captions as <p>s in .subtitles. Remember where (as fractions of the video height) so English
@@ -252,11 +264,10 @@ export default defineContentScript({
         const r = v.getBoundingClientRect();
         const h = host.getBoundingClientRect();
         // Some titles have U-NEXT's own Japanese captions; when they're on, drop our Japanese line.
-        const track = [...v.textTracks].find((tt) => tt.mode === 'showing' && tt.cues?.length);
-        const own = !!track;
+        own = [...v.textTracks].some((tt) => tt.mode === 'showing' && tt.cues?.length);
         const capEls = [...host.querySelectorAll<HTMLElement>('.subtitles p')];
         const ps = capEls.map((p) => p.getBoundingClientRect()).filter((b) => b.height);
-        if (own && status.startsWith('No captions')) status = ''; // their captions are enough
+        if (own && /^(No captions|Jimaku for U-NEXT)/.test(status)) status = ''; // their captions are enough
         if (ps.length) {
           capTop = (Math.min(...ps.map((b) => b.top)) - r.top) / r.height;
           capBot = (Math.max(...ps.map((b) => b.bottom)) - r.top) / r.height;
@@ -283,8 +294,8 @@ export default defineContentScript({
         const edge = own ? Math.min(capTop, controls ? 0.76 : 1) : controls ? 0.75 : 0.93; // box bottom, from video top
         box.style.top = below ? `${r.top - h.top + under}px` : 'auto';
         box.style.bottom = below ? 'auto' : `${h.bottom - r.top - edge * r.height + (own ? gap : 0)}px`;
-        statusEl.textContent = toast || status;
-        Object.assign(pill.style, { top: `${r.top - h.top + 16}px`, right: `${h.right - r.right + 16}px`, opacity: statusEl.textContent ? '1' : '0' });
+        pill.textContent = toast || (own && status.startsWith('Translating') ? '' : status); // live lines already work
+        Object.assign(pill.style, { top: `${r.top - h.top + 16}px`, right: `${h.right - r.right + 16}px`, opacity: pill.textContent ? '1' : '0' });
       } else {
         box.style.display = 'none';
         pill.style.opacity = '0';

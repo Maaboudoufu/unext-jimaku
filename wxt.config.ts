@@ -5,7 +5,7 @@ export default defineConfig({
   manifest: {
     name: 'Jimaku for U-NEXT',
     description: 'English subtitles under Japanese ones on U-NEXT, from jimaku.cc / OpenSubtitles or translated by ChatGPT.',
-    permissions: ['storage', 'tabs'],
+    permissions: ['storage', 'unlimitedStorage', 'tabs'], // translation cache outgrows the 10 MB default
     host_permissions: [
       'https://jimaku.cc/*',
       'https://api.opensubtitles.com/*',

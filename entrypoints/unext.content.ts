@@ -253,7 +253,7 @@ export default defineContentScript({
     }
 
     // U-NEXT draws its captions as <p>s in .subtitles. Remember where (as fractions of the video height) so English
-    // can sit under them, or above them when the control bar covers the bottom.
+    // can sit under them.
     let capTop = 0.83, capBot = 0.9;
 
     const frame = () => {
@@ -272,9 +272,6 @@ export default defineContentScript({
           capTop = (Math.min(...ps.map((b) => b.top)) - r.top) / r.height;
           capBot = (Math.max(...ps.map((b) => b.bottom)) - r.top) / r.height;
         }
-        // U-NEXT's control bar (styles__UIContainer) fades in on mouse move and covers the bottom ~quarter.
-        const ui = host.querySelector<HTMLElement>('[class*="UIContainer"]');
-        const controls = !!ui && +getComputedStyle(ui).opacity > 0.5;
         Object.assign(box.style, {
           display: 'flex',
           left: `${r.left - h.left}px`,
@@ -287,11 +284,11 @@ export default defineContentScript({
         setText(enEl, !showEn ? '' : own ? (theirs ? enFor(theirs) : '') : textAt(en, t));
         jpEl.hidden = !jpEl.textContent;
         enEl.hidden = !enEl.textContent;
-        // Under their captions when it fits; otherwise (or while the control bar shows) above them.
+        // Under their captions when it fits, else above them. Never moves for U-NEXT's control bar.
         const gap = r.height * 0.012;
         const under = capBot * r.height + gap;
-        const below = own && !controls && under + box.offsetHeight <= r.height - gap;
-        const edge = own ? Math.min(capTop, controls ? 0.76 : 1) : controls ? 0.75 : 0.93; // box bottom, from video top
+        const below = own && under + box.offsetHeight <= r.height - gap;
+        const edge = own ? capTop : 0.93; // box bottom, from video top
         box.style.top = below ? `${r.top - h.top + under}px` : 'auto';
         box.style.bottom = below ? 'auto' : `${h.bottom - r.top - edge * r.height + (own ? gap : 0)}px`;
         pill.textContent = toast || (own && status.startsWith('Translating') ? '' : status); // live lines already work

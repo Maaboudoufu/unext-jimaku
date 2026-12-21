@@ -160,13 +160,11 @@ export default defineContentScript({
     // layer (1) but under their controls (4), like their own captions. Positioned to the video rect each frame.
     // Broadcast-style subtitles: outlined text (stroke painted under the fill), no box, lines balanced and kept
     // inside the centre of the frame.
-    const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const box = document.createElement('div');
     box.style.cssText =
       'position:absolute;z-index:2;pointer-events:none;display:flex;flex-direction:column;align-items:center;gap:.18em;' +
       'text-align:center;white-space:pre-line;color:#fff;line-height:1.38;' +
-      'paint-order:stroke fill;-webkit-text-stroke:.11em rgba(6,10,26,.9);text-shadow:0 .04em .3em rgba(0,0,0,.55);' +
-      (reduceMotion ? '' : 'transition:transform .22s ease-out,opacity .18s');
+      'paint-order:stroke fill;-webkit-text-stroke:.11em rgba(6,10,26,.9);text-shadow:0 .04em .3em rgba(0,0,0,.55)';
     const line = (css: string) => {
       const el = document.createElement('div');
       el.style.cssText = 'max-width:84%;text-wrap:balance;' + css;
@@ -201,14 +199,21 @@ export default defineContentScript({
       'box-shadow:0 2px 10px rgba(0,0,0,.35);transition:opacity .2s;max-width:40%';
     const statusEl = pill;
 
-    // U-NEXT's caption file and jimaku's often split lines differently. While their captions are on, show English
-    // only while one of their lines is on screen, using our lines that overlap it, so both appear and clear together.
-    function enDuring(track: TextTrack) {
+    // U-NEXT's caption file and jimaku's often split lines differently. While one of their lines is on screen, show
+    // our lines that overlap it so both appear and clear together; otherwise fall back to plain timing.
+    function enDuring(track: TextTrack, t: number) {
       const cue = [...(track.activeCues ?? [])].find((c) => c.endTime - c.startTime > 0.3);
-      if (!cue) return '';
-      const s = cue.startTime - offset, e = cue.endTime - offset;
-      return en.filter((c) => c.start < e - 0.2 && c.end > s + 0.2).map((c) => c.text).join('\n');
+      if (cue) {
+        const s = cue.startTime - offset, e = cue.endTime - offset;
+        const hit = en.filter((c) => c.start < e - 0.2 && c.end > s + 0.2).map((c) => c.text).join('\n');
+        if (hit) return hit;
+      }
+      return textAt(en, t);
     }
+
+    // U-NEXT draws its captions as <p>s in .subtitles. Remember where (as fractions of the video height) so English
+    // can sit under them, or above them when the control bar covers the bottom.
+    let capTop = 0.83, capBot = 0.9;
 
     const frame = () => {
       const v = document.querySelector('video');
@@ -217,29 +222,35 @@ export default defineContentScript({
         if (box.parentNode !== host) host.append(box, pill);
         const r = v.getBoundingClientRect();
         const h = host.getBoundingClientRect();
-        // Some titles have U-NEXT's own Japanese captions (Shaka text track, drawn natively, text not readable).
-        // When they're on, drop our Japanese line and set English in the band just under theirs.
+        // Some titles have U-NEXT's own Japanese captions; when they're on, drop our Japanese line.
         const track = [...v.textTracks].find((tt) => tt.mode === 'showing' && tt.cues?.length);
         const own = !!track;
-        // U-NEXT fades its control bar (styles__UIContainer) in and out. While it shows: when we draw both lines they
-        // lift above it; when their captions are on there's no room above, so the English fades out until it hides.
+        const ps = [...host.querySelectorAll('.subtitles p')].map((p) => p.getBoundingClientRect()).filter((b) => b.height);
+        if (ps.length) {
+          capTop = (Math.min(...ps.map((b) => b.top)) - r.top) / r.height;
+          capBot = (Math.max(...ps.map((b) => b.bottom)) - r.top) / r.height;
+        }
+        // U-NEXT's control bar (styles__UIContainer) fades in on mouse move and covers the bottom ~quarter.
         const ui = host.querySelector<HTMLElement>('[class*="UIContainer"]');
         const controls = !!ui && +getComputedStyle(ui).opacity > 0.5;
-        const lift = controls && !own ? r.height * 0.13 : 0;
         Object.assign(box.style, {
           display: 'flex',
           left: `${r.left - h.left}px`,
           width: `${r.width}px`,
-          bottom: `${h.bottom - r.bottom + r.height * (own ? 0.03 : 0.07)}px`,
           fontSize: `${Math.max(16, r.height * (own ? 0.04 : 0.046))}px`,
-          transform: `translateY(${-lift}px)`,
-          opacity: controls && own ? '0' : '1',
         });
         const t = v.currentTime - offset;
         setText(jpEl, own ? '' : textAt(jp, t));
-        setText(enEl, showEn ? (track ? enDuring(track) : textAt(en, t)) : '');
+        setText(enEl, showEn ? (track ? enDuring(track, t) : textAt(en, t)) : '');
         jpEl.hidden = !jpEl.textContent;
         enEl.hidden = !enEl.textContent;
+        // Under their captions when it fits; otherwise (or while the control bar shows) above them.
+        const gap = r.height * 0.012;
+        const under = capBot * r.height + gap;
+        const below = own && !controls && under + box.offsetHeight <= r.height - gap;
+        const edge = own ? Math.min(capTop, controls ? 0.76 : 1) : controls ? 0.75 : 0.93; // box bottom, from video top
+        box.style.top = below ? `${r.top - h.top + under}px` : 'auto';
+        box.style.bottom = below ? 'auto' : `${h.bottom - r.top - edge * r.height + (own ? gap : 0)}px`;
         statusEl.textContent = toast || status;
         Object.assign(pill.style, { top: `${r.top - h.top + 16}px`, right: `${h.right - r.right + 16}px`, opacity: statusEl.textContent ? '1' : '0' });
       } else {

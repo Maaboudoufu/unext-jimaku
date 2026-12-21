@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bestEntry, epNumber, matchByName, parseNumbered, parseSubs, splitEpisode, sseText, textAt, titleQueries } from './core.ts';
+import { bestEntry, epNumber, matchByName, norm, parseNumbered, parseSubs, splitEpisode, sseText, textAt, titleQueries } from './core.ts';
 
 test('srt', () => {
   const c = parseSubs('1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>こんにちは</i>\r\n世界\r\n\r\n2\r\n00:00:04,000 --> 00:00:05,000\r\nやあ\r\n');
@@ -82,4 +82,10 @@ test('VIVANT: U-NEXT "VIVANT(2023)" + "第一話 …" → jimaku entry and file'
     { name: 'VIVANT.S01E01.第一話.日本から世界へ翔る大冒険が始まる!.WEBRip.Netflix.ja[cc].srt' },
   ];
   assert.equal(matchByName(files, name), files[1]);
+});
+
+test('srt override tags and zero-width spaces', () => {
+  const [c] = parseSubs('1\n00:00:01,000 --> 00:00:02,000\n{\\an8}だから\n中央アジアの—\n');
+  assert.equal(c.text, 'だから\n中央アジアの—');
+  assert.equal(norm('\u200b\u200bだから 中央ｱｼﾞｱの'), norm('だから中央アジアの'));
 });

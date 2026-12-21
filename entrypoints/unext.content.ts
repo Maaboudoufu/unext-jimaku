@@ -1,4 +1,4 @@
-import { parseSubs, textAt, type Cue } from '@/lib/core';
+import { norm, parseSubs, textAt, type Cue } from '@/lib/core';
 
 type Info = { title: string; epId: string; episode: string };
 type Candidate = { id: number; name: string };
@@ -199,16 +199,45 @@ export default defineContentScript({
       'box-shadow:0 2px 10px rgba(0,0,0,.35);transition:opacity .2s;max-width:40%';
     const statusEl = pill;
 
-    // U-NEXT's caption file and jimaku's often split lines differently. While one of their lines is on screen, show
-    // our lines that overlap it so both appear and clear together; otherwise fall back to plain timing.
-    function enDuring(track: TextTrack, t: number) {
-      const cue = [...(track.activeCues ?? [])].find((c) => c.endTime - c.startTime > 0.3);
-      if (cue) {
-        const s = cue.startTime - offset, e = cue.endTime - offset;
-        const hit = en.filter((c) => c.start < e - 0.2 && c.end > s + 0.2).map((c) => c.text).join('\n');
-        if (hit) return hit;
+    // While U-NEXT's own captions are on, translate exactly the Japanese they show: their timing often differs from
+    // jimaku's. Reuse jimaku's translation when its line has the same text, else translate the line on the spot.
+    const key = (s: string) => norm(s.replace(/[(（][^)）]*[)）]/g, '')); // drop furigana and speaker names
+    let index = new Map<string, string>();
+    let indexFor: Cue[] = [];
+    let paired = false;
+    const live = new Map<string, string>();
+    function enFor(text: string) {
+      if (indexFor !== en) {
+        indexFor = en;
+        paired = en.length === jp.length && en[0]?.start === jp[0]?.start; // en was translated from jp
+        index = new Map(paired ? jp.map((c, i) => [key(c.text), en[i].text]) : []);
       }
-      return textAt(en, t);
+      const k = key(text);
+      const hit = index.get(k) ?? live.get(text);
+      if (hit !== undefined) return hit;
+      // Their line may be two of jimaku's lines run together.
+      const parts = paired ? jp.flatMap((c, i) => (key(c.text).length >= 4 && k.includes(key(c.text)) ? [en[i].text] : [])) : [];
+      if (parts.length >= 2 && parts.length <= 3) {
+        live.set(text, [...new Set(parts)].join('\n'));
+        return live.get(text)!;
+      }
+      live.set(text, '');
+      send<{ lines: string[] }>({ type: 'translate', lines: [text] })
+        .then((r) => r.lines[0], async () => (await chromeTranslator())?.translate(text))
+        .then((s) => live.set(text, s ?? ''), () => live.delete(text));
+      return '';
+    }
+    // Their caption <p>s, without furigana (<rt>), line breaks kept.
+    function capText(ps: HTMLElement[]) {
+      return ps
+        .map((p) => {
+          const c = p.cloneNode(true) as HTMLElement;
+          c.querySelectorAll('rt,rp').forEach((n) => n.remove());
+          c.querySelectorAll('br').forEach((n) => n.replaceWith('\n'));
+          return c.textContent!.trim();
+        })
+        .filter(Boolean)
+        .join('\n');
     }
 
     // U-NEXT draws its captions as <p>s in .subtitles. Remember where (as fractions of the video height) so English
@@ -225,7 +254,9 @@ export default defineContentScript({
         // Some titles have U-NEXT's own Japanese captions; when they're on, drop our Japanese line.
         const track = [...v.textTracks].find((tt) => tt.mode === 'showing' && tt.cues?.length);
         const own = !!track;
-        const ps = [...host.querySelectorAll('.subtitles p')].map((p) => p.getBoundingClientRect()).filter((b) => b.height);
+        const capEls = [...host.querySelectorAll<HTMLElement>('.subtitles p')];
+        const ps = capEls.map((p) => p.getBoundingClientRect()).filter((b) => b.height);
+        if (own && status.startsWith('No captions')) status = ''; // their captions are enough
         if (ps.length) {
           capTop = (Math.min(...ps.map((b) => b.top)) - r.top) / r.height;
           capBot = (Math.max(...ps.map((b) => b.bottom)) - r.top) / r.height;
@@ -241,7 +272,8 @@ export default defineContentScript({
         });
         const t = v.currentTime - offset;
         setText(jpEl, own ? '' : textAt(jp, t));
-        setText(enEl, showEn ? (track ? enDuring(track, t) : textAt(en, t)) : '');
+        const theirs = own ? capText(capEls) : '';
+        setText(enEl, !showEn ? '' : own ? (theirs ? enFor(theirs) : '') : textAt(en, t));
         jpEl.hidden = !jpEl.textContent;
         enEl.hidden = !enEl.textContent;
         // Under their captions when it fits; otherwise (or while the control bar shows) above them.

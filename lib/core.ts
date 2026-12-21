@@ -28,7 +28,7 @@ export function parseSubs(text: string): Cue[] {
       const i = lines.findIndex((l) => l.includes('-->'));
       if (i < 0) continue;
       const [a, b] = lines[i].split('-->');
-      const t = lines.slice(i + 1).join('\n').replace(/<[^>]+>/g, '').trim();
+      const t = lines.slice(i + 1).join('\n').replace(/<[^>]+>|\{\\[^}]*\}/g, '').trim(); // HTML and {\an8} tags
       if (t) cues.push({ start: time(a), end: time(b), text: t });
     }
   }
@@ -56,7 +56,7 @@ export function pickFile<T extends { name: string }>(files: T[]): T | undefined 
   }
 }
 
-export const norm = (s: string) => s.normalize('NFKC').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
+export const norm = (s: string) => s.normalize('NFKC').replace(/[\s\p{P}\p{S}\p{Cf}]/gu, '').toLowerCase();
 
 /** Search queries for a U-NEXT title: as-is, then without bracketed parts ("VIVANT(2023)" → "VIVANT"). */
 export function titleQueries(title: string): string[] {

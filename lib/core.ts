@@ -76,7 +76,7 @@ export function pickFile<T extends { name: string }>(files: T[]): T | undefined 
 export const norm = (s: string) => s.normalize('NFKC').replace(/[\s\p{P}\p{S}\p{Cf}]/gu, '').toLowerCase();
 
 /** For comparing lines: no furigana or speaker names, katakana as hiragana. */
-const lineKey = (s: string) =>
+export const lineKey = (s: string) =>
   norm(s.replace(/[(（][^)）]*[)）]/g, '')).replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
 
 /** 1 for the same text, 0 for nothing in common: the share of letter pairs two lines have in common. */
@@ -110,6 +110,60 @@ export function findLine(cues: Cue[], text: string, near: number): [number, numb
   }
   return found;
 }
+
+/** The stretch of a caption track around `now`: the cue that's up, or the gap between two. */
+export function spanAt(track: Iterable<{ startTime: number; endTime: number }>, now: number): [number, number] {
+  let from = 0;
+  let to = Infinity;
+  for (const c of track) {
+    if (c.startTime <= now && now < c.endTime) return [c.startTime, c.endTime];
+    if (c.endTime <= now) from = Math.max(from, c.endTime);
+    else to = Math.min(to, c.startTime);
+  }
+  return [from, to];
+}
+
+/** How many seconds later than `cues` a caption track runs, as [from this time, seconds], going by start times alone.
+ *  It grows at each ad break. Finds the steps that line up the most captions (Viterbi); [] if they don't line up. */
+export function lags(cues: Cue[], track: Iterable<{ startTime: number; endTime: number }>): [number, number][] {
+  const MIN = -30, STEP = 0.2, N = 451; // up to 60 s later
+  const JUMP = 3; // captions that must line up better before a change of lag is believed
+  const said = Array.from(track).filter((c) => c.endTime - c.startTime < 12); // longer ones are silence
+  const starts = cues.map((c) => c.start).sort((a, b) => a - b);
+  if (said.length < 10 || !starts.length) return [];
+  let score = new Float64Array(N);
+  const top = () => score.reduce((best, s, i) => (s > score[best] ? i : best), 0);
+  const back = said.map((c) => {
+    const best = top();
+    const next = new Float64Array(N);
+    const from = new Int16Array(N);
+    let j = starts.length - 1;
+    for (let i = 0; i < N; i++) {
+      const t = c.startTime - MIN - i * STEP;
+      while (j > 0 && starts[j] > t) j--;
+      const off = Math.min(Math.abs(t - starts[j]), Math.abs(t - (starts[j + 1] ?? Infinity)));
+      from[i] = score[i] >= score[best] - JUMP ? i : best;
+      next[i] = Math.max(score[i], score[best] - JUMP) + Math.max(0, 1 - off / 0.5);
+    }
+    score = next;
+    return from;
+  });
+  let at = top();
+  if (score[at] < said.length * 0.35) return [];
+  const found: [number, number][] = [];
+  for (let n = said.length - 1; n >= 0; at = back[n--][at]) {
+    if (found[0]?.[1] === MIN + at * STEP) found[0][0] = said[n].startTime;
+    else found.unshift([said[n].startTime, MIN + at * STEP]);
+  }
+  return found;
+}
+
+/** English at `t` for lines said mostly within `from`–`to`, a stretch with no caption. Not for mere labels, （拍手）. */
+export const uncaptioned = (jp: Cue[], en: Cue[], t: number, from: number, to: number) =>
+  textAt(
+    en.filter((c, i) => c.start <= t && t < c.end && Math.min(c.end, to) - Math.max(c.start, from) > (c.end - c.start) / 2 && lineKey(jp[i].text)),
+    t,
+  );
 
 /** Search queries for a U-NEXT title: as-is, then without bracketed parts ("VIVANT(2023)" → "VIVANT"). */
 export function titleQueries(title: string): string[] {

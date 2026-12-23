@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bestEntry, decode, epNumber, findLine, isFilm, namedAfter, norm, parseNumbered, parseSubs, splitEpisode, sseText, textAt, titleQueries } from './core.ts';
+import { bestEntry, decode, epNumber, findLine, isFilm, lags, namedAfter, norm, parseNumbered, parseSubs, splitEpisode, spanAt, sseText, textAt, titleQueries, uncaptioned } from './core.ts';
 import { apiModels, choose, keep, model } from './codex.ts';
 
 test('srt', () => {
@@ -155,4 +155,47 @@ test('srt/vtt oddities', () => {
   assert.deepEqual(texts(`1\n${t}\n\nあ\n\n2\n${t}\n\n3\n${t}\n7\n`), ['あ', '7']); // empty first line, empty cue, a number as text
   assert.deepEqual(texts(`1\n${t}\n<当然だ>\n<i>え</i><c.x>っ</c><00:00:01.500>？\n`), ['<当然だ>\nえっ？']);
   assert.deepEqual(texts('WEBVTT\n\nintro\n00:01.000 --> 00:02.000\n&lrm;（男）A &amp;amp; B\n\nNOTE x\n\nid 2\n00:03.000 --> 00:04.000\nC\n'), ['（男）A &amp; B', 'C']);
+});
+
+test('lines without a caption (VIVANT ep. 6: nothing from 63.8 to 155.0)', () => {
+  const track = [[60.8, 63.8], [63.8, 155], [155, 158.6]].map(([startTime, endTime]) => ({ startTime, endTime }));
+  assert.deepEqual(spanAt(track, 80), [63.8, 155]);
+  assert.deepEqual(spanAt(track, 63.8), [63.8, 155]);
+  assert.deepEqual(spanAt([track[0], track[2]], 80), [63.8, 155]); // the same as a gap
+  assert.deepEqual(spanAt([], 80), [0, Infinity]);
+  const jp = [
+    { start: 60, end: 64.5, text: '大冒険の物語である' }, // captioned: only its tail is in the stretch
+    { start: 65, end: 68, text: '（アルバン）以上より' }, // foreign, not marked with 〈〉
+    { start: 70, end: 72, text: '（拍手）' },
+  ];
+  const en = jp.map((c, i) => ({ ...c, text: `EN${i}` }));
+  const at = (s: number) => uncaptioned(jp, en, s, 63.8, 155);
+  assert.deepEqual([at(64), at(66), at(69), at(71)], ['', 'EN1', '', '']);
+});
+
+test('how much later a caption track runs, by its start times (VIVANT ep. 2 from 3070 s)', () => {
+  // Tenths of a second since the one before. 3530 s is a long foreign scene, where only a few captions tell.
+  const times = (s: string) => {
+    let t = 0;
+    return s.trim().split(/\s+/).map((d) => (t += Number(d)) / 10);
+  };
+  const starts = times(`
+    30701 23 27 23 22 25 30 10 43 20 10 30 20 10 38 32 20 20 23 20 54 32 13 20 32 20 36 37 25 21 22 23 25 10 34 28
+    20 27 36 22 42 23 33 24 21 20 49 22 36 40 37 20 20 30 35 30 28 20 29 33 23 33 32 30 32 26 20 27 40 20 27 22 36
+    27 23 23 24 20 33 20 20 39 20 20 36 20 20 29 28 20 23 23 20 39 20 47 26 22 20 32 31 32 26 27 27 20 20 25 20 23
+    30 29 51 33 32 22 20 56 22 22 22 21 39 33 260 20 277 20 278 20 67 20 1111 30 28 12 30 282 26 15 21 20 1346 24
+    123 20 105 20 482 26 103 27 22 236 24 313 23 22 45 35 40 20 22 30 35 20 35 25 13 23 30 49 35 20 13 58 99 36`);
+  const track = starts.map((startTime, i) => ({ startTime, endTime: starts[i + 1] ?? startTime + 2 }));
+  const jp = times(`
+    30520 18 21 14 24 28 26 22 21 49 35 32 28 33 36 33 17 29 20 69 47 18 54 32 23 16 13 11 25 21 33 21 30 5 29 20
+    28 38 19 47 22 31 21 14 13 14 50 20 44 33 36 36 10 42 15 16 21 26 25 30 29 24 29 34 30 32 22 30 19 56 30 13 12
+    33 10 17 25 24 27 14 13 20 40 38 42 35 18 22 28 36 26 36 16 40 19 49 26 21 26 36 58 22 41 23 29 29 38 36 23 55
+    31 32 22 81 40 20 22 26 19 269 293 308 81 82 61 19 71 27 45 26 33 21 52 26 11 25 59 59 29 484 30 40 17 34 23
+    30 48 31 34 98 37 31 944 31 42 33 27 26 241 149 123 502 131 23 260 335 23 23 49 35 37 16 22 39 28 19 36 37 26
+    72 72 154 622`).map((start) => ({ start, end: 0, text: 'x' }));
+  const found = lags(jp, track);
+  const at = (t: number) => found.findLast(([from]) => from <= t)![1];
+  assert.deepEqual([3200, 3530, 3800, 3950].map((t) => Math.round(at(t))), [13, 14, 16, 16]);
+  assert.deepEqual(lags(jp.map((c) => ({ ...c, start: c.start * 1.07 - 230 })), track), []); // another video's
+  assert.deepEqual(lags(jp, track.slice(0, 5)), []); // too few to tell
 });

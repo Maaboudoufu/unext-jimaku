@@ -1,4 +1,4 @@
-import { findLine, parseSubs, textAt, type Cue } from '@/lib/core';
+import { findLine, lags, lineKey, parseSubs, spanAt, textAt, uncaptioned, type Cue } from '@/lib/core';
 
 type Info = { title: string; epId: string; episode: string };
 type Candidate = { id: number; name: string };
@@ -32,7 +32,7 @@ export default defineContentScript({
     let offset = 0; // seconds subtitles are delayed; saved per show
     let own = false; // U-NEXT's own captions are showing
     let follow = false; // …and English goes by them; not when it's from an English file, which has its own timing
-    let shift: number | undefined; // how much later this video runs than jimaku's timing, measured from U-NEXT's captions
+    let shift: number | undefined; // how much later this video runs than jimaku's timing, by the last caption with the same words
     let gen = 0; // bumped by every load or upload, so an older one can't overwrite it
     const onPlay = () => location.pathname.startsWith('/play/');
     const offsetKey = () => `offset:${info?.title}`;
@@ -290,20 +290,28 @@ export default defineContentScript({
     // While U-NEXT's own captions are on, translate exactly the Japanese they show: their timing often differs from
     // jimaku's. Reuse jimaku's translation when its line has the same text, else translate the line on the spot.
     const live = new Map<string, string>();
-    const paired = () => en.length === jp.length && en[0]?.start === jp[0]?.start; // en was translated from jp
+    const paired = () => !en.length || (en.length === jp.length && en[0].start === jp[0].start); // en is, or will be, translated from jp
     let lastText = '', lastEn: Cue[] = [], lastHit = '';
+    /** How much later than jimaku's timing the video is at `t`. */
+    const lateAt = (t: number) => sections.findLast(([from]) => from <= t)?.[1] ?? sections[0]?.[1] ?? shift ?? offset;
+    let sections: [number, number][] = [], sectionsOf: unknown[] = [];
     /** `start`: when their caption came up, in video time. */
     function enFor(text: string, start: number) {
       if (text !== lastText || en !== lastEn) {
         lastText = text;
         lastEn = en;
-        const [from, to] = (paired() && findLine(jp, text, start - (shift ?? offset))) || [0, 0];
+        const [from, to] = (paired() && findLine(jp, text, start - lateAt(start))) || [0, 0];
         const late = start - (jp[from]?.start ?? 0);
-        if (to && text.length > 4 && Math.abs(late - (shift ?? offset)) < 30) shift = late; // ads move it mid-episode
+        // Ads move it mid-episode. A loose match may start on another line, so only the same words count.
+        const same = lineKey(text) === jp.slice(from, to).map((c) => lineKey(c.text)).join('');
+        if (to && same && text.length > 4 && Math.abs(late - lateAt(start)) < 30) shift = late;
         const lines = en.slice(from, to).map((c) => c.text);
         lastHit = lines.every(Boolean) ? lines.join('\n') : '';
       }
-      if (lastHit) return lastHit;
+      return lastHit || liveFor(text);
+    }
+    /** For a line jimaku's file doesn't have, or that isn't translated yet. */
+    function liveFor(text: string) {
       const hit = live.get(text);
       if (hit !== undefined) return hit;
       // On-device first: it answers in a blink, an LLM round trip would miss most short lines.
@@ -316,8 +324,22 @@ export default defineContentScript({
         );
       return '';
     }
-    /** Foreign speech, 〈like this〉 in jimaku: U-NEXT has its Japanese in the picture and sends no caption for it. */
-    const foreignAt = (t: number) => (paired() ? textAt(en.filter((_, i) => jp[i].text.includes('〈')), t) : '');
+    /** What's said while U-NEXT has no caption, `now` in video time: foreign speech has its Japanese in the picture. */
+    function silentAt(track: TextTrack, now: number) {
+      if (!paired()) return '';
+      const [from, to] = spanAt(Array.from(track.cues!), now);
+      if (from !== spanFrom || jp !== spanJp) {
+        captionAt = performance.now(); // just got here, maybe by skipping: give their caption time to draw
+      }
+      [spanFrom, spanJp] = [from, jp];
+      const late = lateAt(from);
+      if (performance.now() - captionAt < 250) return '';
+      const said = (cues: Cue[]) => uncaptioned(jp, cues, now - late, from - late, to - late);
+      const text = said(jp);
+      return text && (said(en) || liveFor(text));
+    }
+    let captionAt = 0; // when one was last up; theirs can blink out for a frame between two
+    let spanFrom = -1, spanJp = jp;
     // Their caption <p>s, without furigana (<rt>), line breaks kept. Rebuilt only when their text changes.
     let capRaw = '', capCache = '';
     function capText(ps: HTMLElement[]) {
@@ -349,7 +371,7 @@ export default defineContentScript({
         // Some titles have U-NEXT's own Japanese captions; when they're on, drop our Japanese line.
         const track = [...v.textTracks].find((tt) => tt.mode === 'showing' && tt.cues?.length);
         own = !!track;
-        follow = own && (!en.length || paired());
+        follow = own && paired();
         const capEls = [...host.querySelectorAll<HTMLElement>('.subtitles p')];
         const ps = capEls.map((p) => p.getBoundingClientRect()).filter((b) => b.height);
         if (own && (liveWorks ? /^(No captions|Jimaku for U-NEXT)/ : /^No captions/).test(status)) status = ''; // their captions are enough
@@ -366,17 +388,23 @@ export default defineContentScript({
         const t = v.currentTime - offset;
         setText(jpEl, own ? '' : textAt(jp, t));
         const theirs = own ? capText(capEls) : '';
-        if (!theirs) lastText = ''; // the same words later on may be another line
+        if (theirs) captionAt = performance.now();
+        else lastText = ''; // the same words later on may be another line
+        const of = [jp, track, track?.cues?.length];
+        if (of.some((x, i) => x !== sectionsOf[i])) {
+          sectionsOf = of;
+          sections = track ? lags(jp, Array.from(track.cues!)) : [];
+        }
         const theirStart = track?.activeCues?.[0]?.startTime ?? v.currentTime;
-        const foreign = follow && !theirs ? foreignAt(v.currentTime - (shift ?? offset)) : '';
-        setText(enEl, !showEn ? '' : follow ? (theirs ? enFor(theirs, theirStart) : foreign) : textAt(en, t));
+        const silent = follow && !theirs ? silentAt(track!, v.currentTime) : '';
+        setText(enEl, !showEn ? '' : follow ? (theirs ? enFor(theirs, theirStart) : silent) : textAt(en, t));
         jpEl.hidden = !jpEl.textContent;
         enEl.hidden = !enEl.textContent;
         // Under their captions when it fits, else above them. Never moves for U-NEXT's control bar.
         const gap = r.height * 0.012;
         const under = capBot * r.height + gap;
-        const below = own && !foreign && under + box.offsetHeight <= r.height - gap;
-        const edge = foreign ? 0.8 : own ? capTop : 0.93; // box bottom, from video top; 0.8 clears Japanese in the picture
+        const below = own && !silent && under + box.offsetHeight <= r.height - gap;
+        const edge = silent ? 0.8 : own ? capTop : 0.93; // box bottom, from video top; 0.8 clears Japanese in the picture
         box.style.top = below ? `${r.top - h.top + under}px` : 'auto';
         box.style.bottom = below ? 'auto' : `${h.bottom - r.top - edge * r.height + (own ? gap : 0)}px`;
         pill.textContent = toast || (own && status.startsWith('Translating') ? '' : status); // live lines already work

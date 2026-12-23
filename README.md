@@ -10,6 +10,6 @@ Or build: `npm install && npm run build` → `.output/chrome-mv3`.
 
 ## Use
 
-Open the popup, add a [jimaku.cc](https://jimaku.cc) API key. Optional: sign in with ChatGPT (personal account) or add an OpenAI key; otherwise Chrome's built-in translator is used.
+Open the popup, add a [jimaku.cc](https://jimaku.cc) API key. Optional: link your ChatGPT account (device code, like the Codex CLI) or add an OpenAI API key; otherwise Chrome's built-in translator is used.
 
 `E` toggles English. `[` `]` shift timing.

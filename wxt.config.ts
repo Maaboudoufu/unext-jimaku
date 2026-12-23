@@ -13,6 +13,7 @@ export default defineConfig({
       'https://*.opensubtitles.org/*',
       'https://api.openai.com/*',
       'https://auth.openai.com/*',
+      'https://chatgpt.com/*',
     ],
     browser_specific_settings: { gecko: { id: 'unext-jimaku@local', strict_min_version: '128.0' } },
   },

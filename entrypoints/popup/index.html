@@ -61,9 +61,9 @@
       select { padding-left: 4px; }
       #lang { width: auto; flex: none; color: var(--muted); }
 
-      #auth { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      #auth.on { color: var(--text); }
-      #auth.on::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
+      #codex-status { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #codex-status.on { color: var(--text); }
+      #codex-status.on::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
       .note { margin: -4px 4px 12px; color: var(--muted); font-size: 11.5px; }
 
       details { margin-bottom: 10px; }
@@ -75,6 +75,21 @@
       details .group { margin-top: 4px; }
       details .rowi > .k { width: 92px; }
       .actions { display: flex; justify-content: flex-end; }
+
+      /* Device-code linking */
+      #signling { margin: 0 0 10px; }
+      #signling ol { margin: 0 0 8px; padding: 0 0 0 18px; list-style: decimal; }
+      #signling li { margin: 4px 0; }
+      .code { display: inline-block; font-family: ui-monospace, 'SF Mono', monospace; font-size: 16px; letter-spacing: .1em;
+             background: #2b2d34; padding: 2px 8px; border-radius: 6px; color: var(--sub); }
+      #codex-wait { display: flex; align-items: center; gap: 6px; margin: 4px 4px 8px; color: var(--muted); font-size: 11.5px; }
+      #codex-wait::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: pulse 1.2s ease-in-out infinite; }
+      @keyframes pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+      #codex-error { margin: 4px 4px 8px; color: var(--err); font-size: 11.5px; }
+
+      .effort { display: flex; gap: 10px; align-items: center; }
+      .effort label { display: flex; align-items: center; gap: 3px; color: var(--muted); cursor: pointer; }
+      .effort input { width: auto; height: auto; margin: 0; }
 
       #msg { margin: 0 4px 10px; color: var(--sub); font-size: 12px; }
       #msg:empty { display: none; }
@@ -103,13 +118,26 @@
       </div>
     </div>
 
-    <div class="group">
+    <div class="group" id="codex">
       <div class="rowi">
-        <span class="v" id="auth">Not connected</span>
-        <button id="signin" class="primary">Sign in with ChatGPT</button><button id="signout" hidden>Sign out</button>
+        <span class="v" id="codex-status">Not linked</span>
+        <button id="unlink" hidden>Unlink</button>
+      </div>
+      <div class="rowi" id="link-row">
+        <button id="link" class="primary">Link your ChatGPT account</button>
       </div>
     </div>
-    <p class="note" id="authHint">Without sign-in, Chrome's translator is used.</p>
+
+    <section id="signling" hidden>
+      <ol>
+        <li><button id="open-link" class="primary">open sign-in page</button></li>
+        <li><span>enter this code</span> <code class="code" id="usercode"></code></li>
+      </ol>
+      <p id="codex-wait" role="status">Waiting for you to sign in…</p>
+      <p id="codex-error" hidden></p>
+    </section>
+
+    <p class="note" id="codex-hint">Uses your own ChatGPT plan. The extension never sees your password.</p>
 
     <details id="keysBox">
       <summary>API keys and model</summary>
@@ -117,9 +145,9 @@
         <div class="rowi"><label class="k" for="jimakuKey">jimaku.cc</label><input class="v" id="jimakuKey" type="password" /></div>
         <div class="rowi"><label class="k" for="osKey">OpenSubtitles</label><input class="v" id="osKey" type="password" placeholder="Optional" /></div>
         <div class="rowi"><label class="k" for="openaiKey">OpenAI</label><input class="v" id="openaiKey" type="password" placeholder="Optional" /></div>
-        <div class="rowi"><label class="k" for="model">Model</label><input class="v" id="model" list="models" placeholder="Auto" /><button id="loadModels">List</button></div>
+        <div class="rowi"><span class="k">Model</span><select class="v" id="codexModel" aria-label="Model"></select></div>
+        <div class="rowi"><span class="k">Effort</span><div class="effort v" id="effort"></div></div>
       </div>
-      <datalist id="models"></datalist>
       <div class="actions"><button id="save" class="primary">Save</button></div>
     </details>
 

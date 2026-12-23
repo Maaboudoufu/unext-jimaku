@@ -1,15 +1,12 @@
 import { bestEntry, decode, matchByName, parseNumbered, pickFile, splitEpisode, sseText, titleQueries } from '@/lib/core';
+import { BASE, body, CLIENT_ID, choose, claims, DEVICE_URL, ISSUER, keep, model, NotLinked, type Model, type Pending, type Tokens } from '@/lib/codex';
 
 const JIMAKU = 'https://jimaku.cc';
 const OS = 'https://api.opensubtitles.com/api/v1';
 const OPENAI = 'https://api.openai.com/v1';
-const AUTH = 'https://auth.openai.com/api/accounts';
-// Sign in with ChatGPT only accepts a loopback redirect. Nothing listens there: we watch tabs for the
-// navigation and read the code from the URL. Undocumented for extensions; OpenAI may break it.
-const REDIRECT = 'http://127.0.0.1:1455/auth/callback';
+const UA = 'codex_cli_rs/0.0.0 (unext-jimaku)'; // OpenAI's Cloudflare turns away the browser's default (error 530)
 
 type Entry = { id: number; name: string; japanese_name?: string; english_name?: string; tmdb_id?: string };
-type OAuth = { access_token: string; refresh_token: string; expires_at: number };
 
 const store = browser.storage.local;
 const get = async <T = any>(k: string): Promise<T | undefined> => (await store.get(k))[k] as T | undefined;
@@ -18,6 +15,13 @@ async function json(url: string, init?: RequestInit) {
   const r = await fetch(url, init);
   if (!r.ok) throw new Error(`${new URL(url).host} ${r.status}: ${(await r.text()).slice(0, 200)}`);
   return r.json();
+}
+
+async function postJSON(url: string, body: unknown, headers?: Record<string, string>) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  const text = await r.text();
+  if (!r.ok) throw Object.assign(new Error(`${text.slice(0, 200)}`), { status: r.status });
+  return text ? JSON.parse(text) : {};
 }
 
 // ---------- subtitles ----------
@@ -105,118 +109,160 @@ async function translate({ lines }: { lines: string[] }) {
   return { lines: out };
 }
 
-let refreshing: Promise<OAuth> | undefined; // one refresh at a time: refresh tokens are single-use
-async function bearer() {
-  const oauth = await get<OAuth>('oauth');
-  if (oauth && Date.now() > oauth.expires_at - 60_000) return (await (refreshing ??= refresh(oauth).finally(() => (refreshing = undefined)))).access_token;
-  if (oauth) return oauth.access_token;
-  const key = await get<string>('openaiKey');
-  if (key) return key;
-  throw new Error('Sign in with ChatGPT or add an OpenAI API key in the extension popup');
-}
+// ---------- models ----------
 
-async function models(): Promise<string[]> {
-  const j = await json(`${OPENAI}/models`, { headers: { Authorization: `Bearer ${await bearer()}` } });
+let defaultModel: Promise<string> | undefined; // first listed model, asked for once per session
+async function openaiModels(key: string): Promise<string[]> {
+  const j = await json(`${OPENAI}/models`, { headers: { Authorization: `Bearer ${key}` } });
   return (j.data ?? j.models ?? [])
     .filter((m: any) => !m.visibility || m.visibility === 'list')
     .map((m: any) => m.slug ?? m.id);
 }
 
-let defaultModel: Promise<string> | undefined; // first listed model, asked for once per session
-async function llm(input: string) {
-  const model = (await get<string>('model')) || (await (defaultModel ??= models().then((m) => m[0], (e) => ((defaultModel = undefined), Promise.reject(e)))));
+let modelCache: { at: number; list: Model[] } | undefined;
+
+/** The models this account may use with Codex (asked of OpenAI, kept 10 minutes). Just the default if it won't say. */
+async function models(): Promise<Model[]> {
+  if (modelCache && Date.now() - modelCache.at < 600_000) return modelCache.list;
+  let list: Model[] = [];
+  try {
+    const j = await fetch(`${BASE}/models?client_version=1.0.0`, { headers: await codexHeaders() }).then((r) => r.json());
+    list = (j.models ?? [])
+      .filter((m: any) => typeof m?.slug === 'string' && (m.visibility ?? 'list') === 'list')
+      .map(model);
+  } catch {}
+  if (!list.length) list = [model({ slug: 'gpt-5.5' })];
+  modelCache = { at: Date.now(), list };
+  return list;
+}
+
+async function llm(prompt: string) {
+  // An OpenAI API key, when set, is its own path: api.openai.com, not the Codex backend.
+  const key = await get<string>('openaiKey');
+  if (key) return openai(key, prompt);
+  const settings = await get<Record<string, string>>('codexSettings');
+  const [m, effort] = choose(await models(), settings?.codexModel, settings?.codexEffort);
+  const r = await fetch(`${BASE}/responses`, {
+    method: 'POST',
+    headers: { ...(await codexHeaders()), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(body(m, effort, prompt)),
+  });
+  if (!r.ok) {
+    const text = (await r.text()).slice(0, 200);
+    throw new Error(r.status === 429 ? 'Usage limit reached on your ChatGPT plan.' : `Codex said no (${r.status}): ${text}`);
+  }
+  return sseText(await r.text());
+}
+
+async function openai(key: string, prompt: string) {
+  const chosen = (await get<string>('model')) || (await (defaultModel ??= openaiModels(key).then((m) => m[0], (e) => ((defaultModel = undefined), Promise.reject(e)))));
   const r = await fetch(`${OPENAI}/responses`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${await bearer()}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, input, store: false, stream: true }),
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: chosen, input: prompt, store: false, stream: true }),
   });
   if (!r.ok) throw new Error(`OpenAI ${r.status}: ${(await r.text()).slice(0, 200)}`);
   return sseText(await r.text());
 }
 
-// ---------- Sign in with ChatGPT (PKCE) ----------
+// ---------- Codex: device-code linking, then the Codex backend API ----------
 
-const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-
-async function signIn() {
-  const hostId = (await get<string>('hostId')) ?? `urn:uuid:${crypto.randomUUID()}`;
-  const clientId = await get<string>('clientId');
-  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
-  const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
-  const state = crypto.randomUUID();
-  const p = new URLSearchParams({
-    client_id: clientId ?? 'dynamic_agent_client',
-    response_type: 'code',
-    redirect_uri: REDIRECT,
-    scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct',
-    resource: OPENAI,
-    state,
-    nonce: crypto.randomUUID(),
-    code_challenge: challenge,
-    code_challenge_method: 'S256',
-    ext_agent_host_id: hostId,
-  });
-  if (!clientId) p.set('agent_name_hint', 'Jimaku for U-NEXT');
-  // Saved, not kept in memory: Chrome may stop the service worker while the user is logging in.
-  await store.set({ hostId, pending: { verifier, state } });
-  await store.remove('authError');
-  await browser.tabs.create({ url: `${AUTH}/authorize?${p}` });
-}
-
-async function token(body: Record<string, string>, keepRefresh?: string): Promise<OAuth> {
-  const t = await json(`${AUTH}/oauth/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(body),
-  });
-  return { access_token: t.access_token, refresh_token: t.refresh_token ?? keepRefresh, expires_at: Date.now() + t.expires_in * 1000 };
-}
-
-async function refresh(o: OAuth) {
-  const next = await token(
-    { grant_type: 'refresh_token', refresh_token: o.refresh_token, client_id: (await get<string>('clientId')) ?? '' },
-    o.refresh_token,
-  ).catch(async (e) => {
-    await store.remove('oauth'); // refresh token expired (30 days): sign in again
-    throw new Error(`ChatGPT session expired, sign in again (${e.message})`);
-  });
-  await store.set({ oauth: next });
-  return next;
-}
-
-async function onCallback(tabId: number, url: string) {
-  const u = new URL(url);
-  const pending = await get<{ verifier: string; state: string }>('pending');
-  if (!pending || u.searchParams.get('state') !== pending.state) return;
-  await store.remove('pending');
-  browser.tabs.remove(tabId);
-  try {
-    const err = u.searchParams.get('error');
-    if (err) throw new Error(u.searchParams.get('error_description') ?? err);
-    const old = await get<string>('clientId');
-    const clientId = u.searchParams.get('client_id') ?? old;
-    if (!clientId) throw new Error('No client_id in callback');
-    if (old && clientId !== old) throw new Error('Callback client_id does not match the saved one');
-    const oauth = await token({
-      grant_type: 'authorization_code',
-      client_id: clientId,
-      code: u.searchParams.get('code') ?? '',
-      code_verifier: pending.verifier,
-      redirect_uri: REDIRECT,
-      resource: OPENAI,
-    });
-    await store.set({ clientId, oauth });
-  } catch (e) {
-    await store.set({ authError: (e as Error).message });
+async function codexHeaders(): Promise<Record<string, string>> {
+  const tokens = await get<Tokens>('codex');
+  if (!tokens) throw new NotLinked();
+  if (claims(tokens.access_token).exp < Date.now() / 1000 + 60) {
+    // refresh tokens are single-use: one refresh at a time, and it replaces what we had.
+    const got = await fetch(`${ISSUER}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token ?? '', client_id: CLIENT_ID }),
+    }).then((r) => r.json());
+    if (!got.access_token) {
+      if (got.error === 'invalid_grant') {
+        // revoked or used up: they need to link again
+        await store.remove('codex');
+        throw new NotLinked();
+      }
+      throw new Error('Could not reach OpenAI. Try again.');
+    }
+    await store.set({ codex: keep(tokens, got) });
   }
+  return { 'User-Agent': UA, Authorization: `Bearer ${tokens.access_token}`, 'chatgpt-account-id': tokens.account_id, originator: 'codex_cli_rs' };
+}
+
+async function signin() {
+  const got = await postJSON(`${ISSUER}/api/accounts/deviceauth/usercode`, { client_id: CLIENT_ID });
+  if (!got.device_auth_id) throw new Error('OpenAI did not give a sign-in code. Try again in a minute.');
+  const pending: Pending = {
+    device_auth_id: got.device_auth_id,
+    user_code: got.user_code ?? got.usercode,
+    interval: Math.max(Number(got.interval) || 5, 3),
+    expires: Date.now() + 15 * 60_000,
+  };
+  await store.set({ pending, url: DEVICE_URL });
+  await store.remove('authError');
+  return { code: pending.user_code, url: DEVICE_URL, interval: pending.interval };
+}
+
+async function poll() {
+  const p = await get<Pending>('pending');
+  if (!p || p.expires < Date.now()) {
+    await store.remove('pending');
+    return { linked: false, expired: !(await get<Tokens>('codex')) };
+  }
+  let got: any;
+  try {
+    got = await postJSON(`${ISSUER}/api/accounts/deviceauth/token`, { device_auth_id: p.device_auth_id, user_code: p.user_code });
+  } catch (e: any) {
+    if (e.status !== 403 && e.status !== 404) throw e; // not entered yet
+    return { linked: false };
+  }
+  await store.remove('pending');
+  if (!got.authorization_code) return { linked: false, error: 'Linking failed. Try again.' };
+  try {
+    got = await fetch(`${ISSUER}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: got.authorization_code,
+        redirect_uri: `${ISSUER}/deviceauth/callback`,
+        client_id: CLIENT_ID,
+        code_verifier: got.code_verifier ?? '',
+      }),
+    }).then((r) => r.json());
+  } catch {
+    return { linked: false, error: 'Linking failed. Try again.' };
+  }
+  if (!got.access_token) return { linked: false, error: 'Linking failed. Try again.' };
+  await store.set({ codex: keep(null, got) });
+  return { linked: true, email: claims(got.id_token).email };
+}
+
+async function unlink() {
+  await store.remove(['pending', 'codex']);
+  return { linked: false };
+}
+
+async function status() {
+  const tokens = await get<Tokens>('codex');
+  const settings = (await get<Record<string, string>>('codexSettings')) ?? {};
+  return {
+    linked: !!tokens,
+    email: tokens ? (claims(tokens.id_token).email ?? '') : '',
+    settings,
+    models: tokens ? await models().catch(() => undefined) : undefined,
+    hasKey: !!(await get<string>('openaiKey')),
+  };
+}
+
+async function settings({ codexSettings }: { codexSettings: Record<string, string> }) {
+  await store.set({ codexSettings });
+  return { ok: true };
 }
 
 export default defineBackground(() => {
-  browser.tabs.onUpdated.addListener((tabId, change) => {
-    if (change.url?.startsWith(REDIRECT)) onCallback(tabId, change.url);
-  });
-
-  const handlers: Record<string, (msg: any) => Promise<unknown>> = { find, translate, models, signin: signIn };
+  const handlers: Record<string, (msg: any) => Promise<unknown>> = { find, translate, signin, poll, unlink, status, settings };
   browser.runtime.onMessage.addListener((msg: any, _sender, reply) => {
     const h = handlers[msg?.type];
     if (!h) return false;

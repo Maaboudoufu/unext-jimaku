@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bestEntry, epNumber, matchByName, norm, parseNumbered, parseSubs, splitEpisode, sseText, textAt, titleQueries } from './core.ts';
+import { choose, keep, model, NotLinked } from './codex.ts';
 
 test('srt', () => {
   const c = parseSubs('1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>こんにちは</i>\r\n世界\r\n\r\n2\r\n00:00:04,000 --> 00:00:05,000\r\nやあ\r\n');
@@ -82,6 +83,24 @@ test('VIVANT: U-NEXT "VIVANT(2023)" + "第一話 …" → jimaku entry and file'
     { name: 'VIVANT.S01E01.第一話.日本から世界へ翔る大冒険が始まる!.WEBRip.Netflix.ja[cc].srt' },
   ];
   assert.equal(matchByName(files, name), files[1]);
+});
+
+test('codex token merge, account id and effort choice', () => {
+  const jwt = (c: any) => 'h.' + Buffer.from(JSON.stringify(c)).toString('base64url') + '.s';
+  const tok = keep(null, {
+    id_token: jwt({ email: 'a@b.c', 'https://api.openai.com/auth': { chatgpt_account_id: 'acc' } }),
+    access_token: jwt({ exp: 1 }),
+    refresh_token: 'r1',
+  });
+  assert.equal(tok.account_id, 'acc');
+  assert.equal(keep(tok, { access_token: 'new' }).refresh_token, 'r1'); // a refresh leaves some out
+  const offered = [
+    model({ slug: 'big', supported_reasoning_levels: [{ effort: 'high' }], default_reasoning_level: 'high' }),
+    model({ slug: 'small', supported_reasoning_levels: ['low', 'medium'], default_reasoning_level: 'medium' }),
+  ];
+  assert.deepEqual(choose(offered, 'small', 'low'), ['small', 'low']);
+  assert.deepEqual(choose(offered, 'small', 'high'), ['small', 'medium']); // not offered: its default
+  assert.deepEqual(choose(offered, 'made-up', undefined), ['big', 'high']); // not offered: the first one
 });
 
 test('srt override tags and zero-width spaces', () => {

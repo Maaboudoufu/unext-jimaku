@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bestEntry, epNumber, matchByName, norm, parseNumbered, parseSubs, splitEpisode, sseText, textAt, titleQueries } from './core.ts';
-import { choose, keep, model, NotLinked } from './codex.ts';
+import { bestEntry, decode, epNumber, findLine, matchByName, norm, parseNumbered, parseSubs, splitEpisode, sseText, textAt, titleQueries } from './core.ts';
+import { apiModels, choose, keep, model } from './codex.ts';
 
 test('srt', () => {
   const c = parseSubs('1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>こんにちは</i>\r\n世界\r\n\r\n2\r\n00:00:04,000 --> 00:00:05,000\r\nやあ\r\n');
@@ -107,4 +107,33 @@ test('srt override tags and zero-width spaces', () => {
   const [c] = parseSubs('1\n00:00:01,000 --> 00:00:02,000\n{\\an8}だから\n中央アジアの—\n');
   assert.equal(c.text, 'だから\n中央アジアの—');
   assert.equal(norm('\u200b\u200bだから 中央ｱｼﾞｱの'), norm('だから中央アジアの'));
+});
+
+test('decode: UTF-8, UTF-16 with a BOM, Shift_JIS', () => {
+  const buf = (...b: number[]) => new Uint8Array(b).buffer;
+  assert.equal(decode(new TextEncoder().encode('\ufeff字幕').buffer as ArrayBuffer), '字幕');
+  assert.equal(decode(buf(0xff, 0xfe, 0x57, 0x5b, 0x55, 0x5e)), '字幕');
+  assert.equal(decode(buf(0xfe, 0xff, 0x5b, 0x57, 0x5e, 0x55)), '字幕');
+  assert.equal(decode(buf(0x8e, 0x9a, 0x96, 0x8b)), '字幕');
+});
+
+test('api key models: text models only, no effort sent', () => {
+  const list = apiModels(['whisper-1', 'text-embedding-3-small', 'gpt-4o-realtime-preview', 'gpt-image-1', 'gpt-4o', 'o3', 'gpt-5.5']);
+  assert.deepEqual(list.map((m) => m.slug), ['gpt-4o', 'o3', 'gpt-5.5']);
+  assert.deepEqual(choose(list, undefined, 'high'), ['gpt-5.5', '']);
+});
+
+test("findLine: U-NEXT's caption → jimaku's lines (VIVANT ep. 6)", () => {
+  const cues = ['（乃木）はい', '必ず 見つけ出されてしまう', '君は ホントの僕を分かってない', '力になってくれます', '電話番号は この携帯…', '（Ｆ）怖いよ', '（乃木）当然だ', 'はい'].map(
+    (text, i) => ({ start: i * 10, end: i * 10 + 5, text }),
+  );
+  assert.deepEqual(findLine(cues, '必ず 見つけだされてしまう', 14), [1, 2]); // other spelling
+  assert.deepEqual(findLine(cues, '君は ほんとの僕を分かってない', 14), [2, 3]);
+  assert.deepEqual(findLine(cues, '力になってくれます\n電話番号は この携帯…', 34), [3, 5]); // two lines in one
+  assert.deepEqual(findLine(cues, '怖いよ\n＜当然だ＞', 54), [5, 7]);
+  assert.deepEqual(findLine(cues, 'はい', 4), [0, 1]); // said twice: the nearer one
+  assert.deepEqual(findLine(cues, 'はい', 66), [7, 8]);
+  assert.deepEqual(findLine(cues, '力になってくれます', 900), [3, 4]); // same words, far off
+  assert.equal(findLine(cues, '必ず 見つけだされてしまう', 900), undefined); // only similar, far off
+  assert.equal(findLine(cues, '全く違う話です', 14), undefined);
 });

@@ -1,4 +1,4 @@
-// Codex on the learner's own ChatGPT account, ported from nagare's server/codex.py: OpenAI's Codex OAuth
+// Codex on the user's own ChatGPT account, ported from nagare's server/codex.py: OpenAI's Codex OAuth
 // device-code flow (the one the Codex CLI uses), then the Codex backend API. No tools: it can't run commands
 // or read files. Tokens never leave storage.local. Pure helpers, no extension APIs, so they can be tested.
 
@@ -7,7 +7,6 @@ export const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'; // the Codex CLI's publ
 export const DEVICE_URL = `${ISSUER}/codex/device`; // where the code is entered
 export const BASE = 'https://chatgpt.com/backend-api/codex';
 export const EFFORTS = ['low', 'medium', 'high'] as const; // when the account's model list doesn't say
-export const MAX_CODE = 24_000; // characters of prompt text kept
 
 export type Tokens = { id_token?: string; access_token: string; refresh_token?: string; account_id: string };
 export type Pending = { device_auth_id: string; user_code: string; interval: number; expires: number };
@@ -15,7 +14,7 @@ export type Model = { slug: string; name: string; description: string; efforts: 
 
 export class NotLinked extends Error {
   constructor() {
-    super('Not linked');
+    super('Link your ChatGPT account or add an OpenAI API key in the extension popup');
   }
 }
 
@@ -52,6 +51,13 @@ export function model(m: any): Model {
   };
 }
 
+/** api.openai.com's model list as the popup gets it: text models only (it also lists speech, image and embedding ones). */
+export function apiModels(ids: string[]): Model[] {
+  return ids
+    .filter((id) => /^(gpt-|o\d|chatgpt-)/.test(id) && !/audio|realtime|image|transcribe|tts|search|instruct/.test(id))
+    .map((id) => ({ ...model({ slug: id }), efforts: [], effort: '' })); // the list doesn't say which take an effort, so send none
+}
+
 /** (model, effort) from the settings, if their account offers them; the defaults otherwise. */
 export function choose(offered: Model[], modelSlug: string | undefined, effort: string | undefined): [string, string] {
   const m =
@@ -61,9 +67,10 @@ export function choose(offered: Model[], modelSlug: string | undefined, effort: 
   return [m.slug, effort && m.efforts.includes(effort) ? effort : m.effort];
 }
 
-/** The request body for the Codex backend: no tools, store:false, streamed. */
-export function body(model: string, effort: string | undefined, prompt: string) {
-  const out: Record<string, unknown> = { model, instructions: '', input: prompt, store: false, stream: true };
+/** The request body: no tools, store:false, streamed. The Codex backend only takes `input` as a list of messages. */
+export function body(model: string, effort: string | undefined, instructions: string, prompt: string) {
+  const input = [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] }];
+  const out: Record<string, unknown> = { model, instructions, input, store: false, stream: true };
   if (effort) out.reasoning = { effort };
   return out;
 }

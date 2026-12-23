@@ -1,6 +1,6 @@
 # Privacy policy: Jimaku for U-NEXT
 
-Last updated: 2026-12-20
+Last updated: 2026-12-22
 
 Jimaku for U-NEXT has no server and collects nothing for its developer.
 
@@ -8,7 +8,7 @@ Jimaku for U-NEXT has no server and collects nothing for its developer.
 
 **Sent to third parties, only to do what you asked:**
 - jimaku.cc and OpenSubtitles: the show title and episode you are watching, to find subtitles.
-- OpenAI (api.openai.com, auth.openai.com): subtitle text to translate, and the sign-in exchange when you sign in with ChatGPT.
+- OpenAI (api.openai.com, chatgpt.com, auth.openai.com): subtitle text to translate, and the sign-in exchange when you link your ChatGPT account.
 - Chrome's built-in translator runs on your device; nothing leaves it.
 
 Each service's own privacy policy applies to what it receives. Nothing is sold, shared for advertising, or used for anything except showing subtitles.

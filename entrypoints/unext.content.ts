@@ -1,11 +1,11 @@
-import { norm, parseSubs, textAt, type Cue } from '@/lib/core';
+import { findLine, parseSubs, textAt, type Cue } from '@/lib/core';
 
 type Info = { title: string; epId: string; episode: string };
 type Candidate = { id: number; name: string };
 
 async function send<T>(msg: object): Promise<T> {
   const r = await browser.runtime.sendMessage(msg);
-  if (r?.error) throw new Error(r.error);
+  if (r?.error) throw Object.assign(new Error(r.error), { notLinked: r.notLinked });
   return r;
 }
 
@@ -23,11 +23,14 @@ export default defineContentScript({
     let jp: Cue[] = [];
     let en: Cue[] = [];
     let status = '';
+    let note = ''; // why ChatGPT isn't the one translating, for the popup
     let toast = '';
     let toastTimer = 0;
     let showEn = true;
     let offset = 0; // seconds subtitles are delayed; saved per show
     let own = false; // U-NEXT's own captions are showing
+    let follow = false; // …and English goes by them; not when it's from an English file, which has its own timing
+    let shift: number | undefined; // how much later this video runs than jimaku's timing, measured from U-NEXT's captions
     let gen = 0; // bumped by every load or upload, so an older one can't overwrite it
     const onPlay = () => location.pathname.startsWith('/play/');
     const offsetKey = () => `offset:${info?.title}`;
@@ -43,12 +46,15 @@ export default defineContentScript({
       const key = `${info.title}|${info.epId}`;
       if (key === loadedKey) return;
       // Player header shows "#28 episode name"; used when the episode list wasn't loaded (direct /play/ link).
-      episode = info.episode || document.querySelector('h3[class*="SubTitle"]')?.textContent?.trim() || '';
-      if (!episode && waits++ < 5) return; // movies have no episode label; give up waiting after ~5 s
+      const label = info.episode || document.querySelector('h3[class*="SubTitle"]')?.textContent?.trim() || '';
+      // Movies have no episode label, and the header can still show the last episode's; give up waiting after ~5 s.
+      if (!info.episode && (!label || label === episode) && waits++ < 5) return;
+      episode = label;
       waits = 0;
       loadedKey = key;
       entryId = undefined;
       query = undefined;
+      candidates = [];
       load();
     }, 1000);
 
@@ -56,8 +62,14 @@ export default defineContentScript({
       const g = ++gen;
       const stale = () => g !== gen;
       jp = en = [];
+      shift = undefined;
+      note = '';
       status = 'Searching subtitles…';
       try {
+        const k = offsetKey();
+        const saved = ((await browser.storage.local.get(k))[k] as number) ?? 0;
+        if (stale()) return;
+        offset = saved;
         const r = await send<{ candidates: Candidate[]; entryId?: number; jp: string | null; en: string | null }>({
           type: 'find',
           title: query ?? info!.title,
@@ -69,7 +81,6 @@ export default defineContentScript({
         entryId = r.entryId;
         jp = r.jp ? parseSubs(r.jp) : [];
         en = r.en ? parseSubs(r.en) : [];
-        offset = ((await browser.storage.local.get(offsetKey()))[offsetKey()] as number) ?? 0;
         if (!en.length && jp.length) await translateJp(stale);
         if (stale()) return;
         status = jp.length || en.length ? '' : 'No captions found. Upload a file from the extension popup.';
@@ -78,25 +89,71 @@ export default defineContentScript({
       }
     }
 
-    async function translateJp(stale = () => false) {
-      status = 'Translating…';
-      const src = jp.map((c) => c.text);
-      let lines: string[];
+    /** Translate `jp` again: it was uploaded, or a translator was just set up. */
+    async function retranslate() {
+      const g = ++gen; // stop any in-flight search from overwriting this
+      const stale = () => g !== gen;
+      en = [];
+      note = '';
       try {
-        lines = (await send<{ lines: string[] }>({ type: 'translate', lines: src })).lines;
+        await translateJp(stale);
+        if (!stale()) status = '';
       } catch (e) {
+        if (!stale()) status = `Jimaku for U-NEXT: ${(e as Error).message}`;
+        throw e;
+      }
+    }
+
+    // A key was added or an account linked (maybe with the popup closed): use it for the episode that's playing.
+    browser.storage.onChanged.addListener((c) => {
+      const set = ['jimakuKey', 'osKey', 'openaiKey'].some((k) => c[k]?.newValue && c[k].newValue !== c[k].oldValue);
+      if (!loadedKey || en.length || !(set || (c.codex?.newValue && !c.codex.oldValue))) return;
+      if (jp.length) retranslate().catch(() => {});
+      else load();
+    });
+
+    /** Fills `en` from `jp` part by part, starting with the part being watched. */
+    async function translateJp(stale: () => boolean) {
+      const src = jp;
+      const text: string[] = Array(src.length).fill('');
+      const show = () => (en = src.map((c, i) => ({ ...c, text: text[i] })));
+      const PART = 150;
+      const now = (document.querySelector('video')?.currentTime ?? 0) - offset;
+      const at = Math.max(0, src.findIndex((c) => c.end > now));
+      const parts = Array.from({ length: Math.ceil(src.length / PART) }, (_, i) => i * PART).sort(
+        (a, b) => Math.abs(a + PART / 2 - at) - Math.abs(b + PART / 2 - at),
+      );
+      const total = parts.length;
+      let done = 0;
+      status = 'Translating…';
+      const worker = async () => {
+        for (let i: number | undefined; !stale() && (i = parts.shift()) !== undefined; ) {
+          const lines = src.slice(i, i + PART).map((c) => c.text);
+          const before = src.slice(Math.max(0, i - 15), i).map((c) => c.text);
+          const r = await send<{ lines: string[] }>({ type: 'translate', lines, before, show: `${info?.title ?? ''} ${episode}`.trim() });
+          if (stale()) return;
+          r.lines.forEach((l, k) => (text[i! + k] = l));
+          status = `Translating ${++done}/${total}…`;
+          show();
+        }
+      };
+      try {
+        await Promise.all([worker(), worker(), worker(), worker()]);
+      } catch (e: any) {
+        parts.length = 0; // stop the other workers
         // No LLM set up (or it failed): fall back to Chrome's free on-device translator.
         const tr = await chromeTranslator();
         if (!tr) throw e;
+        if (!e.notLinked) console.warn('Jimaku for U-NEXT:', (note = e.message));
         // One line at a time, so lines translated live for U-NEXT's captions don't queue behind the whole file.
-        lines = [];
-        for (const l of src) {
+        for (let i = 0; i < src.length; i++) {
           if (stale()) return;
-          status = `Translating (Chrome built-in) ${lines.length}/${src.length}…`;
-          lines.push(await tr.translate(l));
+          if (note) status = `${note} Using Chrome's translator ${i}/${src.length}…`;
+          else status = `Translating (Chrome built-in) ${i}/${src.length}…`;
+          text[i] ||= await tr.translate(src[i].text);
         }
+        if (!stale()) show();
       }
-      if (!stale()) en = jp.map((c, i) => ({ ...c, text: lines[i] ?? '' }));
     }
 
     // Chrome 138+ Translator API. First use downloads a model, which Chrome only allows right after a click.
@@ -105,20 +162,29 @@ export default defineContentScript({
       const T = (globalThis as any).Translator;
       const opts = { sourceLanguage: 'ja', targetLanguage: 'en' };
       if (!T) return Promise.resolve(null);
-      return (translator ??= T.availability(opts).then(async (a: string) => {
-        if (a === 'unavailable') return null;
-        if (a !== 'available') {
+      return (translator ??= T.availability(opts)
+        .then(async (a: string) => {
+          if (a === 'unavailable') return null;
+          if (a === 'available') return T.create(opts);
           status = "Click the video once to download Chrome's Japanese→English translator";
           await new Promise((r) => addEventListener('pointerdown', r, { once: true, capture: true }));
           status = 'Downloading translator…';
-        }
-        return T.create(opts);
-      }));
+          try {
+            return await T.create(opts);
+          } finally {
+            if (status === 'Downloading translator…') status = '';
+          }
+        })
+        .catch((e: Error) => {
+          console.warn(e);
+          translator = undefined; // the download failed: the next line may try again
+          return null;
+        }));
     }
 
     browser.runtime.onMessage.addListener((msg: any, _s, reply) => {
       const done = (p: Promise<unknown>) => p.then(() => reply({ ok: true }), (e) => reply({ error: e.message }));
-      if (msg.type === 'state') reply({ title: info?.title, episode, candidates, entryId, status, cues: { jp: jp.length, en: en.length } });
+      if (msg.type === 'state') reply({ title: info?.title, episode, candidates, entryId, status, note, cues: { jp: jp.length, en: en.filter((c) => c.text).length } });
       else if (msg.type === 'pick') {
         entryId = msg.entryId;
         done(load());
@@ -129,14 +195,14 @@ export default defineContentScript({
       } else if (msg.type === 'upload') {
         const cues = parseSubs(msg.text);
         if (!cues.length) return reply({ error: 'No subtitle lines found in that file' }), false;
-        const g = ++gen; // stop any in-flight search from overwriting this
         if (msg.lang === 'en') {
+          gen++; // stop any in-flight search from overwriting this
           en = cues;
           status = '';
           reply({ ok: true });
         } else {
           jp = cues;
-          done(translateJp(() => g !== gen).then(() => (status = ''), (e) => { status = e.message; throw e; }));
+          done(retranslate());
         }
       }
       return true;
@@ -145,10 +211,11 @@ export default defineContentScript({
     window.addEventListener(
       'keydown',
       (e) => {
+        if (!onPlay()) return;
         const t = e.target as HTMLElement;
         if (e.ctrlKey || e.metaKey || e.altKey || t.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(t.tagName)) return;
         if (e.key === 'e' || e.key === 'E') flash((showEn = !showEn) ? 'English on' : 'English off');
-        else if ((e.key === '[' || e.key === ']') && own) flash("Timing follows U-NEXT's captions");
+        else if ((e.key === '[' || e.key === ']') && follow) flash("Timing follows U-NEXT's captions");
         else if (e.key === '[' || e.key === ']') {
           offset = Math.round((offset + (e.key === ']' ? 0.5 : -0.5)) * 10) / 10;
           browser.storage.local.set({ [offsetKey()]: offset });
@@ -198,7 +265,6 @@ export default defineContentScript({
       );
     }
 
-
     // Status and hotkey feedback live in a small pill at the video's top-right, away from the subtitles.
     const pill = document.createElement('div');
     pill.style.cssText =
@@ -208,26 +274,23 @@ export default defineContentScript({
 
     // While U-NEXT's own captions are on, translate exactly the Japanese they show: their timing often differs from
     // jimaku's. Reuse jimaku's translation when its line has the same text, else translate the line on the spot.
-    const key = (s: string) => norm(s.replace(/[(（][^)）]*[)）]/g, '')); // drop furigana and speaker names
-    let index = new Map<string, string>();
-    let indexFor: Cue[] = [];
-    let paired = false;
     const live = new Map<string, string>();
-    function enFor(text: string) {
-      if (indexFor !== en) {
-        indexFor = en;
-        paired = en.length === jp.length && en[0]?.start === jp[0]?.start; // en was translated from jp
-        index = new Map(paired ? jp.map((c, i) => [key(c.text), en[i].text]) : []);
+    const paired = () => en.length === jp.length && en[0]?.start === jp[0]?.start; // en was translated from jp
+    let lastText = '', lastEn: Cue[] = [], lastHit = '';
+    /** `start`: when their caption came up, in video time. */
+    function enFor(text: string, start: number) {
+      if (text !== lastText || en !== lastEn) {
+        lastText = text;
+        lastEn = en;
+        const [from, to] = (paired() && findLine(jp, text, start - (shift ?? offset))) || [0, 0];
+        const late = start - (jp[from]?.start ?? 0);
+        if (to && text.length > 4 && Math.abs(late - (shift ?? offset)) < 30) shift = late; // ads move it mid-episode
+        const lines = en.slice(from, to).map((c) => c.text);
+        lastHit = lines.every(Boolean) ? lines.join('\n') : '';
       }
-      const k = key(text);
-      const hit = index.get(k) ?? live.get(text);
+      if (lastHit) return lastHit;
+      const hit = live.get(text);
       if (hit !== undefined) return hit;
-      // Their line may be two of jimaku's lines run together.
-      const parts = paired ? jp.flatMap((c, i) => (key(c.text).length >= 4 && k.includes(key(c.text)) ? [en[i].text] : [])) : [];
-      if (parts.length >= 2 && parts.length <= 3) {
-        live.set(text, [...new Set(parts)].join('\n'));
-        return live.get(text)!;
-      }
       // On-device first: it answers in a blink, an LLM round trip would miss most short lines.
       live.set(text, '');
       chromeTranslator()
@@ -235,6 +298,8 @@ export default defineContentScript({
         .then((s) => live.set(text, s ?? ''), () => {}); // on failure keep '' rather than retry every frame
       return '';
     }
+    /** Foreign speech, 〈like this〉 in jimaku: U-NEXT has its Japanese in the picture and sends no caption for it. */
+    const foreignAt = (t: number) => (paired() ? textAt(en.filter((_, i) => jp[i].text.includes('〈')), t) : '');
     // Their caption <p>s, without furigana (<rt>), line breaks kept. Rebuilt only when their text changes.
     let capRaw = '', capCache = '';
     function capText(ps: HTMLElement[]) {
@@ -264,7 +329,9 @@ export default defineContentScript({
         const r = v.getBoundingClientRect();
         const h = host.getBoundingClientRect();
         // Some titles have U-NEXT's own Japanese captions; when they're on, drop our Japanese line.
-        own = [...v.textTracks].some((tt) => tt.mode === 'showing' && tt.cues?.length);
+        const track = [...v.textTracks].find((tt) => tt.mode === 'showing' && tt.cues?.length);
+        own = !!track;
+        follow = own && (!en.length || paired());
         const capEls = [...host.querySelectorAll<HTMLElement>('.subtitles p')];
         const ps = capEls.map((p) => p.getBoundingClientRect()).filter((b) => b.height);
         if (own && /^(No captions|Jimaku for U-NEXT)/.test(status)) status = ''; // their captions are enough
@@ -281,14 +348,17 @@ export default defineContentScript({
         const t = v.currentTime - offset;
         setText(jpEl, own ? '' : textAt(jp, t));
         const theirs = own ? capText(capEls) : '';
-        setText(enEl, !showEn ? '' : own ? (theirs ? enFor(theirs) : '') : textAt(en, t));
+        if (!theirs) lastText = ''; // the same words later on may be another line
+        const theirStart = track?.activeCues?.[0]?.startTime ?? v.currentTime;
+        const foreign = follow && !theirs ? foreignAt(v.currentTime - (shift ?? offset)) : '';
+        setText(enEl, !showEn ? '' : follow ? (theirs ? enFor(theirs, theirStart) : foreign) : textAt(en, t));
         jpEl.hidden = !jpEl.textContent;
         enEl.hidden = !enEl.textContent;
         // Under their captions when it fits, else above them. Never moves for U-NEXT's control bar.
         const gap = r.height * 0.012;
         const under = capBot * r.height + gap;
-        const below = own && under + box.offsetHeight <= r.height - gap;
-        const edge = own ? capTop : 0.93; // box bottom, from video top
+        const below = own && !foreign && under + box.offsetHeight <= r.height - gap;
+        const edge = foreign ? 0.8 : own ? capTop : 0.93; // box bottom, from video top; 0.8 clears Japanese in the picture
         box.style.top = below ? `${r.top - h.top + under}px` : 'auto';
         box.style.bottom = below ? 'auto' : `${h.bottom - r.top - edge * r.height + (own ? gap : 0)}px`;
         pill.textContent = toast || (own && status.startsWith('Translating') ? '' : status); // live lines already work

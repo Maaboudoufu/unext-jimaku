@@ -37,10 +37,13 @@ export function parseSubs(text: string): Cue[] {
 
 /** Text of every cue showing at time t, joined by newlines. */
 export const textAt = (cues: Cue[], t: number) =>
-  cues.filter((c) => c.start <= t && t < c.end).map((c) => c.text).join('\n');
+  cues.filter((c) => c.text && c.start <= t && t < c.end).map((c) => c.text).join('\n');
 
-/** UTF-8 first, Shift_JIS fallback (old Japanese .srt files). */
+/** UTF-16 if it says so (old .ass files), else UTF-8, else Shift_JIS (old Japanese .srt files). */
 export function decode(buf: ArrayBuffer): string {
+  const [a, b] = new Uint8Array(buf);
+  if (a === 0xff && b === 0xfe) return new TextDecoder('utf-16le').decode(buf);
+  if (a === 0xfe && b === 0xff) return new TextDecoder('utf-16be').decode(buf);
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(buf);
   } catch {
@@ -57,6 +60,42 @@ export function pickFile<T extends { name: string }>(files: T[]): T | undefined 
 }
 
 export const norm = (s: string) => s.normalize('NFKC').replace(/[\s\p{P}\p{S}\p{Cf}]/gu, '').toLowerCase();
+
+/** For comparing lines: no furigana or speaker names, katakana as hiragana. */
+const lineKey = (s: string) =>
+  norm(s.replace(/[(（][^)）]*[)）]/g, '')).replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+
+/** 1 for the same text, 0 for nothing in common: the share of letter pairs two lines have in common. */
+function likeness(a: string, b: string) {
+  if (a === b) return 1;
+  const pairs = (s: string) => new Set(Array.from({ length: s.length - 1 }, (_, i) => s.slice(i, i + 2)));
+  if (a.length < 2 || b.length < 2) return 0;
+  const [x, y] = [pairs(a), pairs(b)];
+  return (2 * [...x].filter((p) => y.has(p)).length) / (x.size + y.size);
+}
+
+/** The run of 1–3 cues, as [from, to), saying the same as `text`, expected around `near` seconds. Spelling may differ
+ *  (見つけだす / 見つけ出す) if it's close by; the same words are taken from anywhere, nearest first. */
+export function findLine(cues: Cue[], text: string, near: number): [number, number] | undefined {
+  const want = lineKey(text);
+  if (!want) return;
+  const keys = cues.map((c) => lineKey(c.text));
+  let best = 0;
+  let found: [number, number] | undefined;
+  for (let i = 0; i < cues.length; i++) {
+    const away = Math.abs(cues[i].start - near);
+    for (let to = i + 1, joined = ''; to <= Math.min(i + 3, cues.length); to++) {
+      joined += keys[to - 1];
+      if (joined.length > want.length * 2) break;
+      const like = likeness(joined, want);
+      const score = like - (0.1 * away) / (away + 30);
+      if (like < (away < 30 ? 0.6 : 1) || score <= best) continue;
+      best = score;
+      found = [i, to];
+    }
+  }
+  return found;
+}
 
 /** Search queries for a U-NEXT title: as-is, then without bracketed parts ("VIVANT(2023)" → "VIVANT"). */
 export function titleQueries(title: string): string[] {

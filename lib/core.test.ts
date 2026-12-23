@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bestEntry, decode, epNumber, findLine, matchByName, norm, parseNumbered, parseSubs, splitEpisode, sseText, textAt, titleQueries } from './core.ts';
+import { bestEntry, decode, epNumber, findLine, isFilm, namedAfter, norm, parseNumbered, parseSubs, splitEpisode, sseText, textAt, titleQueries } from './core.ts';
 import { apiModels, choose, keep, model } from './codex.ts';
 
 test('srt', () => {
@@ -63,8 +63,8 @@ test('episode matching (real jimaku names for U-NEXT #28 = S02E01)', () => {
     { name: '夜桜さんちの大作戦.S02E02.勝ち組と負け組.WEBRip.Amazon.ja-jp[sdh].srt' },
     { name: '夜桜さんちの大作戦.S02E01.アイさん夜桜家へ_ミニ凶一郎.WEBRip.Amazon.ja-jp[sdh].srt' },
   ];
-  assert.equal(matchByName(files, 'アイさん夜桜家へ/ミニ凶一郎'), files[2]);
-  assert.equal(matchByName(files, ''), undefined);
+  assert.equal(namedAfter(files, 'アイさん夜桜家へ/ミニ凶一郎', '夜桜さんちの大作戦 第2期')[0], files[2]);
+  assert.deepEqual(namedAfter(files, '', 'x'), []);
 });
 
 test('VIVANT: U-NEXT "VIVANT(2023)" + "第一話 …" → jimaku entry and file', () => {
@@ -82,7 +82,7 @@ test('VIVANT: U-NEXT "VIVANT(2023)" + "第一話 …" → jimaku entry and file'
     { name: 'VIVANT.S01E02.第二話.裏切りと別れ...明かされるヴィヴァンの意味.WEBRip.Netflix.ja[cc].srt' },
     { name: 'VIVANT.S01E01.第一話.日本から世界へ翔る大冒険が始まる!.WEBRip.Netflix.ja[cc].srt' },
   ];
-  assert.equal(matchByName(files, name), files[1]);
+  assert.equal(namedAfter(files, name, 'VIVANT(2023)')[0], files[1]);
 });
 
 test('codex token merge, account id and effort choice', () => {
@@ -136,4 +136,23 @@ test("findLine: U-NEXT's caption → jimaku's lines (VIVANT ep. 6)", () => {
   assert.deepEqual(findLine(cues, '力になってくれます', 900), [3, 4]); // same words, far off
   assert.equal(findLine(cues, '必ず 見つけだされてしまう', 900), undefined); // only similar, far off
   assert.equal(findLine(cues, '全く違う話です', 14), undefined);
+});
+
+test('episode names that match too much, films, half episodes', () => {
+  const files = [{ name: '夜の名探偵 E01.srt' }, { name: '夜の名探偵 E02 決戦前夜.srt' }, { name: '夜の名探偵 E03 決戦.srt' }];
+  assert.deepEqual(namedAfter(files, '名探偵', '夜の名探偵'), []);
+  assert.deepEqual(namedAfter(files, '決戦', '夜の名探偵'), [files[1], files[2]]); // the episode number decides
+  assert.equal(isFilm('カンフーハッスル', 'カンフーハッスル'), true);
+  assert.equal(isFilm('スパイダーマン2(吹替)', 'スパイダーマン2'), true);
+  assert.equal(isFilm('夜の名探偵', '特別編 前夜祭'), false);
+  assert.equal(epNumber('#6.5'), undefined);
+});
+
+test('srt/vtt oddities', () => {
+  const t = '00:00:01,000 --> 00:00:02,000';
+  const texts = (s: string) => parseSubs(s).map((c) => c.text);
+  assert.deepEqual(texts(`1\n${t}\nあ\n2\n${t}\nい\n`), ['あ', 'い']); // no blank line between cues
+  assert.deepEqual(texts(`1\n${t}\n\nあ\n\n2\n${t}\n\n3\n${t}\n7\n`), ['あ', '7']); // empty first line, empty cue, a number as text
+  assert.deepEqual(texts(`1\n${t}\n<当然だ>\n<i>え</i><c.x>っ</c><00:00:01.500>？\n`), ['<当然だ>\nえっ？']);
+  assert.deepEqual(texts('WEBVTT\n\nintro\n00:01.000 --> 00:02.000\n&lrm;（男）A &amp;amp; B\n\nNOTE x\n\nid 2\n00:03.000 --> 00:04.000\nC\n'), ['（男）A &amp; B', 'C']);
 });

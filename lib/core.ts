@@ -7,6 +7,15 @@ const time = (s: string) => {
   return m ? Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(`0.${m[4]}`) : NaN;
 };
 
+const ENTITY: Record<string, string> = { lt: '<', gt: '>', amp: '&', nbsp: ' ', lrm: '', rlm: '' };
+
+/** SRT/WebVTT text without markup: <i>, <c.x>, <00:01.000>, {\an8} and entities. "<当然だ>" is text, not a tag. */
+const plain = (s: string) =>
+  s
+    .replace(/<\/?[a-z][^>]*>|<\d[\d:.]*>|\{\\[^}]*\}/gi, '')
+    .replace(/&(lt|gt|amp|nbsp|lrm|rlm);/g, (_, e) => ENTITY[e])
+    .trim();
+
 /** Parses SRT, WebVTT or ASS/SSA into cues sorted by start time. */
 export function parseSubs(text: string): Cue[] {
   const cues: Cue[] = [];
@@ -23,14 +32,19 @@ export function parseSubs(text: string): Cue[] {
       if (t) cues.push({ start: time(f.Start), end: time(f.End), text: t });
     }
   } else {
-    for (const block of text.split(/\r?\n\s*\r?\n/)) {
-      const lines = block.trim().split(/\r?\n/);
-      const i = lines.findIndex((l) => l.includes('-->'));
-      if (i < 0) continue;
-      const [a, b] = lines[i].split('-->');
-      const t = lines.slice(i + 1).join('\n').replace(/<[^>]+>|\{\\[^}]*\}/g, '').trim(); // HTML and {\an8} tags
-      if (t) cues.push({ start: time(a), end: time(b), text: t });
-    }
+    // Cut at the timing lines: blank lines between cues can be missing, or sit inside one.
+    const lines = text.split(/\r?\n/);
+    const at = lines.flatMap((l, i) => (/\d[.,]\d+\s*-->/.test(l) ? [i] : []));
+    at.forEach((i, k) => {
+      const body = lines.slice(i + 1, at[k + 1]).map((l) => l.trim());
+      // The next cue's number or id sits right above its timing.
+      if (k + 1 < at.length && (/^\d+$/.test(body.at(-1) ?? '') || (body.at(-1) && body.at(-2) === ''))) body.pop();
+      while (body[0] === '') body.shift();
+      const end = body.indexOf('');
+      const t = plain((end < 0 ? body : body.slice(0, end)).join('\n'));
+      const [from, to] = lines[i].split('-->');
+      if (t) cues.push({ start: time(from), end: time(to), text: t });
+    });
   }
   return cues.filter((c) => !isNaN(c.start) && !isNaN(c.end)).sort((a, b) => a.start - b.start);
 }
@@ -111,10 +125,14 @@ export function bestEntry<T extends { name: string; japanese_name?: string; engl
 
 /** Files whose name contains the episode title. U-NEXT numbers seasons continuously (#28) while
  *  jimaku uploads restart per season (S02E01), but uploads often carry the episode title. */
-export function matchByName<T extends { name: string }>(files: T[], episodeName: string): T | undefined {
+export function namedAfter<T extends { name: string }>(files: T[], episodeName: string, title: string): T[] {
   const n = norm(episodeName);
-  return n.length >= 2 ? pickFile(files.filter((f) => norm(f.name).includes(n))) : undefined;
+  if (n.length < 2 || norm(title).includes(n)) return []; // named like the show: every file would match
+  return files.filter((f) => norm(f.name).includes(n));
 }
+
+/** U-NEXT calls a film's only episode by the film's name, or nothing. */
+export const isFilm = (title: string, label: string) => !label || norm(titleQueries(label).at(-1)!) === norm(titleQueries(title).at(-1)!);
 
 /** "#28 アイさん夜桜家へ/ミニ凶一郎" → { ep: 28, name: "アイさん夜桜家へ/ミニ凶一郎" }. First word is U-NEXT's displayNo. */
 export function splitEpisode(label: string) {
@@ -127,8 +145,8 @@ const KANJI: Record<string, number> = { 〇: 0, 一: 1, 二: 2, 三: 3, 四: 4, 
 /** "第１話" / "#01" / "EP3" / "第十二話" → number. */
 export function epNumber(s: string): number | undefined {
   const t = s.normalize('NFKC');
-  const d = t.match(/\d+/);
-  if (d) return Number(d[0]);
+  const d = t.match(/\d+(\.\d+)?/);
+  if (d) return d[1] ? undefined : Number(d[0]); // 6.5 is a recap, not episode 6
   const k = t.match(/[〇一二三四五六七八九十]+/)?.[0];
   if (!k) return;
   if (!k.includes('十')) return Number([...k].map((c) => KANJI[c]).join(''));

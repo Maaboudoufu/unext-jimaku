@@ -24,6 +24,8 @@ export default defineContentScript({
     let en: Cue[] = [];
     let status = '';
     let note = ''; // why ChatGPT isn't the one translating, for the popup
+    let fallback = false; // English came from Chrome's translator, or some is missing
+    let liveWorks = false; // lines get translated on the spot, so a failed search needn't stay on screen
     let toast = '';
     let toastTimer = 0;
     let showEn = true;
@@ -38,11 +40,11 @@ export default defineContentScript({
     window.addEventListener('message', (e) => {
       if (e.source === window && e.data?.unextJimaku) info = e.data.unextJimaku;
     });
-    window.postMessage({ unextJimakuAsk: true }, location.origin);
 
     // Only load once an episode is actually playing, so browsing title pages never costs a translation.
     setInterval(() => {
-      if (!info || !onPlay()) return;
+      if (!onPlay()) return;
+      if (!info || info.epId !== location.pathname.split('/')[3]) return window.postMessage({ unextJimakuAsk: true }, location.origin);
       const key = `${info.title}|${info.epId}`;
       if (key === loadedKey) return;
       // Player header shows "#28 episode name"; used when the episode list wasn't loaded (direct /play/ link).
@@ -63,6 +65,7 @@ export default defineContentScript({
       const stale = () => g !== gen;
       jp = en = [];
       shift = undefined;
+      fallback = false;
       note = '';
       status = 'Searching subtitles…';
       try {
@@ -94,6 +97,7 @@ export default defineContentScript({
       const g = ++gen; // stop any in-flight search from overwriting this
       const stale = () => g !== gen;
       en = [];
+      fallback = false;
       note = '';
       try {
         await translateJp(stale);
@@ -107,7 +111,7 @@ export default defineContentScript({
     // A key was added or an account linked (maybe with the popup closed): use it for the episode that's playing.
     browser.storage.onChanged.addListener((c) => {
       const set = ['jimakuKey', 'osKey', 'openaiKey'].some((k) => c[k]?.newValue && c[k].newValue !== c[k].oldValue);
-      if (!loadedKey || en.length || !(set || (c.codex?.newValue && !c.codex.oldValue))) return;
+      if (!loadedKey || (en.length && !fallback) || !(set || (c.codex?.newValue && !c.codex.oldValue))) return;
       if (jp.length) retranslate().catch(() => {});
       else load();
     });
@@ -133,7 +137,8 @@ export default defineContentScript({
           const r = await send<{ lines: string[] }>({ type: 'translate', lines, before, show: `${info?.title ?? ''} ${episode}`.trim() });
           if (stale()) return;
           r.lines.forEach((l, k) => (text[i! + k] = l));
-          status = `Translating ${++done}/${total}…`;
+          done++;
+          if (!fallback) status = `Translating ${done}/${total}…`; // else another part failed, and the reason is showing
           show();
         }
       };
@@ -141,16 +146,24 @@ export default defineContentScript({
         await Promise.all([worker(), worker(), worker(), worker()]);
       } catch (e: any) {
         parts.length = 0; // stop the other workers
+        if (stale()) return;
+        fallback = true;
         // No LLM set up (or it failed): fall back to Chrome's free on-device translator.
         const tr = await chromeTranslator();
+        if (stale()) return;
         if (!tr) throw e;
         if (!e.notLinked) console.warn('Jimaku for U-NEXT:', (note = e.message));
         // One line at a time, so lines translated live for U-NEXT's captions don't queue behind the whole file.
-        for (let i = 0; i < src.length; i++) {
+        for (let n = 0; n < src.length; n++) {
           if (stale()) return;
-          if (note) status = `${note} Using Chrome's translator ${i}/${src.length}…`;
-          else status = `Translating (Chrome built-in) ${i}/${src.length}…`;
-          text[i] ||= await tr.translate(src[i].text);
+          if (note) status = `${note} Using Chrome's translator ${n}/${src.length}…`;
+          else status = `Translating (Chrome built-in) ${n}/${src.length}…`;
+          const i = (at + n) % src.length; // from the line being watched, then round to the start
+          if (!text[i]) {
+            const s = await tr.translate(src[i].text);
+            text[i] ||= s; // a late reply from ChatGPT may have filled it
+          }
+          if (n % 10 === 9 && !stale()) show();
         }
         if (!stale()) show();
       }
@@ -184,7 +197,7 @@ export default defineContentScript({
 
     browser.runtime.onMessage.addListener((msg: any, _s, reply) => {
       const done = (p: Promise<unknown>) => p.then(() => reply({ ok: true }), (e) => reply({ error: e.message }));
-      if (msg.type === 'state') reply({ title: info?.title, episode, candidates, entryId, status, note, cues: { jp: jp.length, en: en.filter((c) => c.text).length } });
+      if (msg.type === 'state') reply({ title: onPlay() && loadedKey === `${info?.title}|${location.pathname.split('/')[3]}` ? info!.title : undefined, episode, candidates, entryId, status, note, cues: { jp: jp.length, en: en.filter((c) => c.text).length } });
       else if (msg.type === 'pick') {
         entryId = msg.entryId;
         done(load());
@@ -198,6 +211,8 @@ export default defineContentScript({
         if (msg.lang === 'en') {
           gen++; // stop any in-flight search from overwriting this
           en = cues;
+          fallback = false;
+          note = '';
           status = '';
           reply({ ok: true });
         } else {
@@ -295,7 +310,10 @@ export default defineContentScript({
       live.set(text, '');
       chromeTranslator()
         .then((tr) => tr?.translate(text) ?? send<{ lines: string[] }>({ type: 'translate', lines: [text] }).then((r) => r.lines[0]))
-        .then((s) => live.set(text, s ?? ''), () => {}); // on failure keep '' rather than retry every frame
+        .then(
+          (s) => ((liveWorks = true), live.set(text, s ?? '')),
+          () => setTimeout(() => live.delete(text), 30_000), // not every frame, but do try again
+        );
       return '';
     }
     /** Foreign speech, 〈like this〉 in jimaku: U-NEXT has its Japanese in the picture and sends no caption for it. */
@@ -334,7 +352,7 @@ export default defineContentScript({
         follow = own && (!en.length || paired());
         const capEls = [...host.querySelectorAll<HTMLElement>('.subtitles p')];
         const ps = capEls.map((p) => p.getBoundingClientRect()).filter((b) => b.height);
-        if (own && /^(No captions|Jimaku for U-NEXT)/.test(status)) status = ''; // their captions are enough
+        if (own && (liveWorks ? /^(No captions|Jimaku for U-NEXT)/ : /^No captions/).test(status)) status = ''; // their captions are enough
         if (ps.length) {
           capTop = (Math.min(...ps.map((b) => b.top)) - r.top) / r.height;
           capBot = (Math.max(...ps.map((b) => b.bottom)) - r.top) / r.height;

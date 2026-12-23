@@ -1,4 +1,4 @@
-import { bestEntry, decode, matchByName, parseNumbered, pickFile, splitEpisode, sseText, titleQueries } from '@/lib/core';
+import { bestEntry, decode, isFilm, namedAfter, parseNumbered, pickFile, splitEpisode, sseText, titleQueries } from '@/lib/core';
 import { apiModels, BASE, body, choose, claims, CLIENT_ID, ISSUER, keep, model, NotLinked, type Model, type Pending, type Tokens } from '@/lib/codex';
 
 const JIMAKU = 'https://jimaku.cc';
@@ -24,7 +24,8 @@ const postForm = (url: string, data: Record<string, string>) => json(url, { meth
 // ---------- subtitles ----------
 
 async function find({ title, episode, entryId }: { title: string; episode: string; entryId?: number }) {
-  const { ep, name } = splitEpisode(episode);
+  const film = isFilm(title, episode);
+  const { ep, name } = film ? { ep: undefined, name: '' } : splitEpisode(episode);
   const jimakuKey = await get<string>('jimakuKey');
   const osKey = await get<string>('osKey');
   if (!jimakuKey && !osKey) throw new Error('Add a jimaku.cc or OpenSubtitles API key in the extension popup');
@@ -46,19 +47,23 @@ async function find({ title, episode, entryId }: { title: string; episode: strin
 
   const warn = (e: Error) => (console.warn(e), null);
   const [jp, en] = await Promise.all([
-    entry ? jimakuFile(entry.id, ep, name, episode, jh).catch(warn) : null,
-    osKey ? openSubs(osKey, entry, title, ep).catch(warn) : null,
+    entry ? jimakuFile(entry.id, ep, name, title, film, jh).catch(warn) : null,
+    osKey && (film || ep !== undefined) ? openSubs(osKey, entry, title, ep).catch(warn) : null,
   ]);
   return { candidates: results.map((e) => ({ id: e.id, name: e.japanese_name || e.name })), entryId: entry?.id, jp, en };
 }
 
-async function jimakuFile(id: number, ep: number | undefined, name: string, label: string, headers: Record<string, string>) {
+async function jimakuFile(id: number, ep: number | undefined, name: string, title: string, film: boolean, headers: Record<string, string>) {
   type F = { name: string; url: string };
   const all: F[] = await json(`${JIMAKU}/api/entries/${id}/files`, { headers });
+  let files = film ? all : namedAfter(all, name, title);
   // ponytail: number fallback trusts jimaku's per-season numbering; wrong for later seasons whose files lack the episode title.
-  let f = matchByName(all, name);
-  if (!f && ep !== undefined) f = pickFile<F>(await json(`${JIMAKU}/api/entries/${id}/files?episode=${ep}`, { headers }));
-  else if (!f && !/[話回]/.test(label)) f = pickFile(all); // a film; "最終話" without a match would get episode 1
+  if (!film && files.length !== 1 && ep !== undefined) {
+    const numbered: F[] = await json(`${JIMAKU}/api/entries/${id}/files?episode=${ep}`, { headers });
+    const both = files.filter((f) => numbered.some((n) => n.url === f.url));
+    files = [both, files, numbered].find((l) => l.length) ?? [];
+  }
+  const f = pickFile(files);
   return f ? file(f.url) : null;
 }
 

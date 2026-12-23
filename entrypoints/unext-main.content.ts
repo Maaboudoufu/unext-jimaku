@@ -10,11 +10,13 @@ export default defineContentScript({
   main() {
     const parse = JSON.parse;
     const episodes = new Map<string, string>(); // episode id → "displayNo episodeName"
-    let title = '';
-    let epId = '';
-    let last = '';
+    const shows = new Map<string, string>(); // episode id → show title
 
+    // What's playing goes by the URL, /play/<show>/<episode>: U-NEXT sends nothing new for an episode it has cached.
     const post = () => {
+      const epId = location.pathname.split('/')[3];
+      const title = shows.get(epId);
+      if (!title) return;
       const info: Info = { title, epId, episode: episodes.get(epId) ?? '' };
       window.postMessage({ unextJimaku: info }, location.origin);
     };
@@ -27,22 +29,15 @@ export default defineContentScript({
         for (const e of d?.webfront_title_titleEpisodes?.episodes ?? [])
           if (typeof e?.displayNo === 'string') episodes.set(e.id, `${e.displayNo} ${e.episodeName ?? ''}`.trim());
         const st = d?.webfront_title_stage;
-        if (typeof st?.titleName === 'string' && typeof st.episode?.id === 'string') {
-          title = st.titleName;
-          epId = st.episode.id;
-        }
-        const key = `${title}|${epId}|${episodes.get(epId) ?? ''}`;
-        if (title && key !== last) {
-          last = key;
-          post();
-        }
+        if (typeof st?.titleName === 'string' && typeof st.episode?.id === 'string') shows.set(st.episode.id, st.titleName);
+        if (st || d?.webfront_title_titleEpisodes) post();
       } catch {}
       return v;
     } as typeof JSON.parse;
 
-    // The isolated content script asks on startup in case it missed the first post.
+    // The isolated content script asks when the URL shows an episode it hasn't heard about.
     window.addEventListener('message', (e) => {
-      if (e.source === window && e.data?.unextJimakuAsk && title) post();
+      if (e.source === window && e.data?.unextJimakuAsk) post();
     });
   },
 });
